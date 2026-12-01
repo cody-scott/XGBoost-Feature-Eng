@@ -4,7 +4,7 @@ XFE.module({
   num: 0,
   title: "Boosting internals",
   short: "Boosting internals",
-  blurb: "Gradients, Hessians, leaf weights and split gain: the arithmetic that decides which features a tree can use.",
+  blurb: "Starts with a plain-English walkthrough, then the exact arithmetic: gradients, Hessians, leaf weights and split gain, which decide what features a tree can use.",
 });
 
 /* ---------------- quizzes ---------------- */
@@ -39,6 +39,109 @@ XFE.quiz("m0-q-log-bins", {
   explain: "<p>Monotone transforms are a no-op for trees twice over: the split partitions and the bin boundaries both depend only on order. To gain resolution you need a feature with a <em>different</em> order, such as a deviation from a per-zone setpoint.</p>",
 });
 
+/* ---------------- page 0: plain-English version ---------------- */
+XFE.quiz("m0-q-plain-residual", {
+  q: "After a few trees, the model predicts 30 ML/day for a day that actually used 34. What does the next tree try to learn for that day?",
+  opts: [
+    { t: "The missing +4: it looks for a question that groups this day with other days that were also under-predicted.", ok: true, why: "Each new tree is trained on what is still wrong. Days that need a push up get grouped together." },
+    { t: "The full 34 ML/day, starting from scratch.", why: "Only the first guess starts from scratch. Every tree after that learns the leftover error." },
+    { t: "Nothing. Once a day has been seen it is ignored.", why: "Every day is used by every tree. Days that are already right simply need no correction." },
+    { t: "The average of all days again.", why: "That was the starting guess. Trees add corrections on top of it." },
+  ],
+  explain: "<p>This is the whole trick of boosting: keep a running prediction, look at what is still wrong, and add a small tree that fixes part of it.</p>",
+});
+XFE.quiz("m0-q-plain-feature", {
+  q: "A tree can only ask questions like “is temperature below 20 °C?”. Which new column would help it most to predict when a pump is running harder than it should?",
+  opts: [
+    { t: "Pump flow divided by its rated capacity (how hard it is working, 0 to 1+).", ok: true, why: "Sorting by this column lines up the overworked pumps at the top, so one question (“above 0.9?”) can catch them across every pump size." },
+    { t: "Pump flow in a different unit (L/s instead of m³/h).", why: "A unit change keeps the same order. The tree would ask the same questions with different numbers." },
+    { t: "The log of pump flow.", why: "Same order as raw flow, so the same questions. Logs change nothing for a tree." },
+    { t: "A random number, to add variety.", why: "Noise only gives the tree chances to fool itself." },
+  ],
+  explain: "<p>A big pump at 50% and a small pump at 100% might have the same raw flow. Raw flow cannot tell them apart; the ratio can. That is feature engineering in one example: give the tree a column whose <em>order</em> matches the thing you care about.</p>",
+});
+
+XFE.page({
+  id: "m0-plain",
+  module: "m0",
+  title: "Boosting in plain English",
+  nav: "Start here: plain English",
+  summary: "What XGBoost actually does, explained with no formulas. Read this first; the next two pages give the exact maths behind each idea.",
+  keywords: "plain english simple explanation intuition analogy residual what is boosting decision tree beginner",
+  html: `
+  <h2>The big picture in one paragraph</h2>
+  <p>XGBoost makes a prediction by adding up the answers of many small decision trees. It builds them one at a time. The first guess is just the average. Then each new tree looks at what the model is <em>still getting wrong</em> and learns a small correction. After a few hundred corrections, the total is very accurate. That is all “gradient boosting” means: keep fixing the leftover mistakes, a little at a time.</p>
+
+  <div class="callout tip"><span class="label">An analogy</span>
+  <p>Think of estimating a home's water bill with a team of advisors who each speak in turn. The first says “bills average $60.” The second listens and says “add $25 if there's a pool.” The third says “subtract $10 if it's a condo.” Nobody tries to give the whole answer. Each one only corrects what the people before them got wrong. XGBoost is that team, and each advisor is a small tree.</p></div>
+
+  <h2>What one tree is</h2>
+  <p>A decision tree is a short chain of yes/no questions about the columns of one row. For example:</p>
+  <div class="formula">Is temperature below 22 °C?<br>&nbsp;&nbsp;yes → Is it a weekend? &nbsp;yes → −3 &nbsp;|&nbsp; no → −1<br>&nbsp;&nbsp;no &nbsp;→ Is it a weekday morning? &nbsp;yes → +6 &nbsp;|&nbsp; no → +2</div>
+  <p>Every row ends in one box at the bottom, called a <b>leaf</b>. The leaf holds a single number: the correction that tree adds for every row that lands there. XGBoost trees are usually shallow, 3 to 8 questions deep.</p>
+  <p>Every question has the same shape: <b>“is this one column below some number?”</b> A tree cannot ask “is flow above what this pump normally does?” or “is inlet pressure higher than outlet pressure?”, because each of those compares two things. Remember that limit. It is the reason feature engineering exists.</p>
+
+  <h2>Watch it learn, one tree at a time</h2>
+  <p>Ten summer days. Each blue dot is a day: its afternoon temperature and how much water went to irrigation. The orange line is the model's prediction. Start with zero trees and add them one by one.</p>
+  <div data-sim="rounds"></div>
+  <p>Notice three things as you click:</p>
+  <ul>
+    <li><b>Every tree asks one question</b> and moves two groups of days up or down.</li>
+    <li><b>The questions change.</b> Once the big cool-versus-hot gap is fixed, later trees go after smaller leftovers in other places.</li>
+    <li><b>The learning rate controls patience.</b> At 1.0 each tree applies its full correction, and the error drops fast. At 0.1 each tree fixes only a tenth, so you need many more trees. On real data the slow, patient setting usually generalises better, because no single tree gets to over-react to noise.</li>
+  </ul>
+  <div data-quiz="m0-q-plain-residual"></div>
+
+  <h2>How a tree picks its question</h2>
+  <p>To pick a question, the tree tries every column and many cut-off values. For each one it splits the rows into two groups and asks: <em>“if I give each group its own correction, how much do the mistakes shrink?”</em> It keeps the question that shrinks them most. That score is called the <b>gain</b>.</p>
+  <p>A question scores well when it separates rows the model is <b>under-predicting</b> from rows it is <b>over-predicting</b>. If both groups contain a mix of “too high” and “too low”, one correction per group cannot help much, and the gain is small.</p>
+  <div class="callout key"><span class="label">The one idea to take away</span>
+  <p>A column is useful to XGBoost when <b>sorting the rows by that column lines up the rows that need the same correction</b>. Feature engineering means creating columns that do this when the raw data does not. Examples: flow per connection instead of total flow, pressure minus the zone's setpoint instead of raw pressure, today's flow compared with the usual flow for this hour of the week.</p></div>
+  <div data-quiz="m0-q-plain-feature"></div>
+
+  <h2>Words you will meet on the next pages</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Term</th><th>Plain meaning</th></tr></thead>
+    <tbody>
+      <tr><td><b>Residual</b></td><td>How far off the current prediction is for one row: actual minus predicted.</td></tr>
+      <tr><td><b>Gradient (g)</b></td><td>For each row: which direction the prediction should move, and how strongly. For ordinary regression it is the residual with the sign flipped. Rows the model under-predicts have negative g.</td></tr>
+      <tr><td><b>Hessian (h)</b></td><td>For each row: how much weight its vote gets when a leaf decides its correction. For ordinary regression every row counts equally (h = 1). For yes/no predictions, rows the model is already sure about count much less.</td></tr>
+      <tr><td><b>G and H</b></td><td>The totals of g and h for all rows in a leaf. A leaf's correction is roughly “−G divided by H”: the average push its rows are asking for.</td></tr>
+      <tr><td><b>Leaf weight (w)</b></td><td>The correction a leaf adds to every row that lands in it.</td></tr>
+      <tr><td><b>Gain</b></td><td>How much a split shrinks the mistakes compared with not splitting. Bigger is better.</td></tr>
+      <tr><td><b>Learning rate (eta)</b></td><td>The share of each tree's correction that is actually applied. Small values mean many small, careful steps.</td></tr>
+      <tr><td><b>Objective</b></td><td>What “wrong” means: squared error for amounts, log-loss for yes/no events, Poisson for counts, and so on. It decides g and h.</td></tr>
+      <tr><td><b>Regularisation</b></td><td>Brakes that stop the model from chasing noise, such as shrinking corrections or refusing tiny leaves.</td></tr>
+      <tr><td><b>Bin</b></td><td>A bucket of similar values. To save time XGBoost sorts each column into at most 256 buckets and only cuts between buckets.</td></tr>
+    </tbody></table></div>
+
+  <h2>The brakes, in plain terms</h2>
+  <p>Left alone, boosting keeps fixing smaller and smaller leftovers until it is memorising noise. These settings slow it down:</p>
+  <ul>
+    <li><b><code>eta</code> (learning rate):</b> take smaller steps, so no single tree over-reacts.</li>
+    <li><b><code>max_depth</code>:</b> allow fewer questions per tree, so each tree stays simple.</li>
+    <li><b><code>min_child_weight</code>:</b> refuse to make a leaf for a handful of rows. A rule learned from three rows is probably luck.</li>
+    <li><b><code>lambda</code>:</b> shrink every correction a little, and shrink small groups the most.</li>
+    <li><b><code>gamma</code>:</b> charge a fee for every new question. Only questions that help by more than the fee get asked.</li>
+    <li><b><code>subsample</code> and <code>colsample_bytree</code>:</b> give each tree only part of the rows or columns, so a pattern has to show up again and again to be learned.</li>
+    <li><b>Early stopping:</b> watch a validation set and stop adding trees when it stops improving.</li>
+  </ul>
+
+  <h2>Why this matters for features</h2>
+  <p>Every rule in the rest of the course comes from these few facts:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Fact about trees</th><th>So, for features…</th><th>Covered in</th></tr></thead>
+    <tbody>
+      <tr><td>Questions only ask “below this number?”</td><td>Rescaling or taking logs changes nothing. Ratios and differences change a lot.</td><td>Module 1</td></tr>
+      <tr><td>Each question looks at one column</td><td>Comparisons between columns (a − b, a / b) must be built for the tree.</td><td>Modules 1–2</td></tr>
+      <tr><td>Leaves hold fixed numbers learned from past data</td><td>The model cannot predict beyond what it saw. A growing trend needs to be turned into “how far from normal”.</td><td>Modules 1, 3</td></tr>
+      <tr><td>Splits are chosen by what helps on the training rows</td><td>A column that secretly contains the answer (leakage) looks brilliant and fails in production.</td><td>Module 4</td></tr>
+      <tr><td>More columns means more chances to find lucky splits</td><td>Fewer, better features usually beat hundreds of weak ones.</td><td>Module 5</td></tr>
+    </tbody></table></div>
+  <p>The next page gives the exact formulas behind each idea here, with “In plain English” notes beside them. You can read it now, or skip to <a href="#m1-order">Module 1</a> and come back when you want the detail.</p>
+  `,
+});
+
 /* ---------------- page 1: boosting arithmetic ---------------- */
 XFE.page({
   id: "m0-boosting",
@@ -53,17 +156,25 @@ XFE.page({
   <div class="formula">ŷ<sub>i</sub> = base_score + η · Σ<sub>t</sub> f<sub>t</sub>(x<sub>i</sub>)&nbsp;&nbsp;&nbsp;<span class="lbl">each f<sub>t</sub> maps a row to one leaf value</span></div>
   <p>For classification and log-link objectives, ŷ is a <em>margin</em> (log-odds or log-mean). The objective's link turns it into a probability or a positive value. Tree t is built to reduce the loss given trees 1 … t−1 are fixed. That is why the guide says each tree “fits the residual error of the trees before it”: for squared error the gradient is literally the residual.</p>
 
+  <div class="callout plain"><span class="label">In plain English</span><p>The prediction is a starting number plus a correction from every tree. Each correction is shrunk by the learning rate so no single tree has too much say. For yes/no problems the trees add up “log-odds”, a score that is turned into a probability at the end.</p></div>
+
   <h2>The second-order objective</h2>
   <p>XGBoost approximates the loss around the current prediction with a second-order Taylor expansion. For every row it computes a gradient g<sub>i</sub> and a Hessian h<sub>i</sub> of the loss with respect to the current margin. A tree with T leaves and leaf weights w<sub>j</sub> then has the objective</p>
   <div class="formula">Obj ≈ Σ<sub>j</sub> [ G<sub>j</sub> w<sub>j</sub> + ½ (H<sub>j</sub> + λ) w<sub>j</sub>² ] + γ·T + α·Σ|w<sub>j</sub>|<br><span class="lbl">G<sub>j</sub> = Σ g<sub>i</sub> and H<sub>j</sub> = Σ h<sub>i</sub> over the rows in leaf j</span></div>
+
+  <div class="callout plain"><span class="label">In plain English</span><p>For every row, XGBoost works out two numbers. <b>g</b> says which way the prediction should move and how hard (for plain regression, it is just the error with the sign flipped). <b>h</b> says how much that row's opinion should count. Adding these up per leaf gives <b>G</b> and <b>H</b>. The formula is a scorecard: it rewards leaves whose rows agree on a direction, and charges a fee (γ) for every extra leaf.</p></div>
   <p>Each leaf is a one-dimensional quadratic in w<sub>j</sub>, so the best value has a closed form.</p>
   <div class="formula">w<sub>j</sub>* = − <span class="frac"><span>G<sub>j</sub></span><span>H<sub>j</sub> + λ</span></span>&nbsp;&nbsp;&nbsp;Obj* = − ½ Σ<sub>j</sub> <span class="frac"><span>G<sub>j</sub>²</span><span>H<sub>j</sub> + λ</span></span> + γ·T</div>
   <p>With L1 (<code>alpha</code> &gt; 0) the numerator is soft-thresholded: G is shrunk toward 0 by α before dividing, so small leaves can be set exactly to zero.</p>
+
+  <div class="callout plain"><span class="label">In plain English</span><p><b>A leaf's correction is the average push its rows are asking for, shrunk a little.</b> With squared error, −G/H is exactly the average residual of the rows in the leaf. Adding λ to the bottom makes the correction smaller, and it matters most when a leaf holds only a few rows. So a leaf built from 3 rows gets cut back hard, while a leaf built from 3,000 barely changes.</p></div>
 
   <h3>Gain of a split</h3>
   <p>Splitting a node into left and right replaces one leaf's score with two. The improvement is the split gain:</p>
   <div class="formula">Gain = ½ [ <span class="frac"><span>G<sub>L</sub>²</span><span>H<sub>L</sub> + λ</span></span> + <span class="frac"><span>G<sub>R</sub>²</span><span>H<sub>R</sub> + λ</span></span> − <span class="frac"><span>(G<sub>L</sub> + G<sub>R</sub>)²</span><span>H<sub>L</sub> + H<sub>R</sub> + λ</span></span> ] − γ</div>
   <p>The tree takes the split with the largest gain across every feature and every candidate threshold, and only if that gain is positive (after γ) and both children satisfy H ≥ <code>min_child_weight</code>.</p>
+
+  <div class="callout plain"><span class="label">In plain English</span><p>Gain answers: <b>“how much better are two separate corrections than one shared correction?”</b> If the left group all wants to go up and the right group all wants to go down, two corrections help a lot, so the gain is high. If both groups are a mix, splitting barely helps. γ is a fee per split, and <code>min_child_weight</code> refuses splits that leave a group too small to trust. Try it below: click the bars to see which cut-off separates the low points from the high ones best.</p></div>
 
   <div data-sim="gain"></div>
 
@@ -86,6 +197,8 @@ XFE.page({
     </tbody></table></div>
   <p>Two consequences. First, the same feature can be strong under one objective and weak under another, because the gradients it has to sort are different. Second, objectives with a log link (Poisson, gamma, Tweedie) already model multiplicative effects. A ratio feature still helps, but you do not need to log the target as well.</p>
 
+  <div class="callout plain"><span class="label">In plain English</span><p>The objective is your definition of “wrong”. Squared error treats every unit of miss the same. Logistic (yes/no) cares about probabilities, and rows the model is already confident about barely count. Poisson and gamma care about <em>percentage</em> misses. Because the definition of wrong changes, the same column can be very useful under one objective and less useful under another.</p></div>
+
   <div data-quiz="m0-q-logistic-mcw"></div>
 
   <h2>Regularisation knobs and what they do to features</h2>
@@ -102,6 +215,8 @@ XFE.page({
       <tr><td><code>subsample</code></td><td>Each tree sees a random share of rows.</td><td>A noise feature must look good on many different samples to keep getting picked.</td></tr>
       <tr><td><code>colsample_bytree</code>, <code>_bylevel</code>, <code>_bynode</code></td><td>Each tree, level or node sees a random subset of columns.</td><td>Forces correlated features to share the work, and limits how often one leaky or dominant feature is available.</td></tr>
     </tbody></table></div>
+
+  <div class="callout plain"><span class="label">In plain English</span><p>These are brakes. Without them, boosting keeps fitting smaller and smaller leftovers until it is fitting noise. Smaller steps (<code>eta</code>), shrunk corrections (<code>lambda</code>), a fee per split (<code>gamma</code>), a minimum leaf size (<code>min_child_weight</code>) and random subsets of rows and columns all make it harder for a fluke to be learned. The more columns you add, the more flukes there are to find, so the brakes matter more.</p></div>
   <details class="deeper"><summary>Go deeper: why many weak features hurt small datasets</summary>
   <p>With k candidate features and n rows, the best gain found at a node is the maximum of roughly k × (number of thresholds) noisy estimates. The expected maximum of noise grows with the number of candidates. With 500 rolling-window features on 2,000 rows, some pure-noise feature will often beat the real signal at deeper nodes. λ, <code>min_child_weight</code>, <code>colsample_*</code> and early stopping all reduce this, but the cleanest fix is fewer, better features, which Module 5 covers.</p>
   </details>
@@ -127,6 +242,8 @@ XFE.page({
     </tbody></table></div>
   <p>With <code>hist</code>, each feature value is replaced by its bin index once, and gradient statistics are summed per bin. A split can only fall on a bin boundary. Bins are placed by quantile, so dense regions get many narrow bins and sparse regions get a few wide ones.</p>
 
+  <div class="callout plain"><span class="label">In plain English</span><p>Trying every possible cut-off on millions of rows would be slow. So before training, XGBoost sorts each column into at most 256 buckets, with roughly the same number of rows in each. Trees can only cut between buckets. Where values are crowded, the buckets are narrow and cuts can be precise. Where values are spread out, buckets are wide and cuts are coarse. If an important threshold sits in a sparse area, the tree may not be able to cut exactly there.</p></div>
+
   <div data-sim="binning"></div>
 
   <div class="callout warn"><span class="label">Binning and transforms</span>
@@ -143,6 +260,8 @@ XFE.page({
     <li>Imputing with the mean or 0 removes that signal and places missing rows in the middle of real values.</li>
   </ul>
 
+  <div class="callout plain"><span class="label">In plain English</span><p>When a value is missing, the tree cannot answer “below this number?”. So at every split it tries sending all the missing rows left, then right, and keeps whichever helps more. If missing readings tend to happen during unusual conditions, the model learns that automatically. Filling blanks with an average throws that clue away.</p></div>
+
   <h2>Categorical splits</h2>
   <p>With <code>enable_categorical=True</code> and a categorical dtype, XGBoost can split on a set of categories instead of a threshold.</p>
   <ul>
@@ -151,6 +270,8 @@ XFE.page({
     <li><code>max_cat_threshold</code> limits how many categories one side of a split may hold, which limits overfitting on high-cardinality features.</li>
   </ul>
   <p>The sort uses training labels inside the node, so a feature with hundreds of rare levels can be partitioned to fit noise. Module 2 covers when to switch to frequency or out-of-fold target encoding.</p>
+
+  <div class="callout plain"><span class="label">In plain English</span><p>For a text column like pump model or desk type, the tree splits the categories into two teams instead of using a cut-off. It ranks the categories by how much correction each one wants, then picks the best place to divide that ranking. With a few common categories this works well. With hundreds of rare ones, it can end up grouping categories by luck.</p></div>
 
   <details class="deeper"><summary>Go deeper: where importance numbers come from</summary>
   <p>The built-in importances are bookkeeping from this process. <b>Weight</b> counts how many splits used the feature. <b>Gain</b> averages the split gain above. <b>Cover</b> averages the Hessian sum (H) of rows reaching those splits. Gain favours continuous and high-cardinality features because they offer more thresholds, so more chances to find a lucky one. Module 5 covers more honest alternatives.</p>

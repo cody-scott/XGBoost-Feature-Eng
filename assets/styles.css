@@ -376,3 +376,6 @@ textarea { font: inherit; font-size: .9rem; width: 100%; min-height: 80px; paddi
 pre code { background: none; border: 0; padding: 0; font-size: inherit; }
 code, pre { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
 @media (min-width: 861px) { .lab-grid > :last-child { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; } }
+.callout.plain { border-left-color: var(--s3); background: var(--surface-2); }
+.callout.plain .label { color: var(--fg); }
+.callout.plain .label::before { content: "≈ "; color: var(--s3); }
