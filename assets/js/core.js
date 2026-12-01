@@ -106,6 +106,7 @@
   /* ---------------- quizzes ---------------- */
   function renderQuiz(el) {
     const q = XFE.quizzes[el.dataset.quiz];
+    el.classList.add("quiz");
     if (!q) { el.textContent = "Missing quiz: " + el.dataset.quiz; return; }
     const kind = q.scenario ? "Scenario" : "Check";
     const prev = state.quiz[q.id];
@@ -373,7 +374,7 @@
     // mini TOC from h2s
     const h2s = [...main.querySelectorAll(".page > h2")];
     const toc = main.querySelector("#toc-mini");
-    if (h2s.length >= 3) {
+    if (h2s.length >= 3 && !p.hideTitle) {
       toc.innerHTML = `<span class="eyebrow" style="margin-right:4px">On this page</span>` + h2s.map((h, k) => `<a href="#${id}" data-k="${k}">${h.textContent}</a>`).join("");
       toc.querySelectorAll("a").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); h2s[+a.dataset.k].scrollIntoView({ behavior: "smooth" }); }));
     } else toc.remove();
