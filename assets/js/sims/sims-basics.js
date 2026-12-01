@@ -1,0 +1,433 @@
+/* Simulators for Module 0 (internals) and Module 1 (how XGBoost sees features).
+   Includes a small, faithful gradient-boosting engine (second-order, lambda/gamma/min_child_weight, monotone constraints). */
+(function () {
+  "use strict";
+  const { S, svg, scale, ticks, axes, path, fmt, rng, simShell, slider, seg, toggle, tooltip, pt, esc } = XFE;
+
+  /* ---------------- mini XGBoost ---------------- */
+  function gbm(X, y, o) {
+    const n = X.length, nf = X[0].length;
+    const p = Object.assign({ trees: 50, depth: 2, eta: 0.3, lambda: 1, gamma: 0, minChild: 1, objective: "reg", monotone: null }, o);
+    const base = p.objective === "reg" ? XFE.mean(y) : 0;
+    const F = new Float64Array(n).fill(base);
+    const trees = [];
+    const sig = (z) => 1 / (1 + Math.exp(-z));
+    for (let t = 0; t < p.trees; t++) {
+      const g = new Float64Array(n), h = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        if (p.objective === "reg") { g[i] = F[i] - y[i]; h[i] = 1; }
+        else { const pr = sig(F[i]); g[i] = pr - y[i]; h[i] = Math.max(pr * (1 - pr), 1e-6); }
+      }
+      const idx = [...Array(n).keys()];
+      const tree = grow(idx, 0, -Infinity, Infinity);
+      trees.push(tree);
+      for (let i = 0; i < n; i++) F[i] += predTree(tree, X[i]);
+      function grow(ids, d, lo, hi) {
+        let G = 0, H = 0;
+        for (const i of ids) { G += g[i]; H += h[i]; }
+        const leafW = () => ({ leaf: XFE.clamp(-G / (H + p.lambda), lo, hi) * p.eta });
+        if (d >= p.depth || ids.length < 2) return leafW();
+        let best = null;
+        for (let f = 0; f < nf; f++) {
+          const s = ids.slice().sort((a, b) => X[a][f] - X[b][f]);
+          let GL = 0, HL = 0;
+          for (let k = 0; k < s.length - 1; k++) {
+            GL += g[s[k]]; HL += h[s[k]];
+            const v0 = X[s[k]][f], v1 = X[s[k + 1]][f];
+            if (v0 === v1) continue;
+            const GR = G - GL, HR = H - HL;
+            if (HL < p.minChild || HR < p.minChild) continue;
+            const gain = 0.5 * (GL * GL / (HL + p.lambda) + GR * GR / (HR + p.lambda) - G * G / (H + p.lambda)) - p.gamma;
+            const c = p.monotone ? p.monotone[f] : 0;
+            if (c) {
+              const wl = XFE.clamp(-GL / (HL + p.lambda), lo, hi), wr = XFE.clamp(-GR / (HR + p.lambda), lo, hi);
+              if ((c > 0 && wl > wr) || (c < 0 && wl < wr)) continue;
+            }
+            if (!best || gain > best.gain) best = { f, thr: (v0 + v1) / 2, gain, k, s, GL, HL };
+          }
+        }
+        if (!best || best.gain <= 0) return leafW();
+        const L = best.s.slice(0, best.k + 1), R = best.s.slice(best.k + 1);
+        let lLo = lo, lHi = hi, rLo = lo, rHi = hi;
+        const c = p.monotone ? p.monotone[best.f] : 0;
+        if (c) {
+          const GR = G - best.GL, HR = H - best.HL;
+          const mid = (XFE.clamp(-best.GL / (best.HL + p.lambda), lo, hi) + XFE.clamp(-GR / (HR + p.lambda), lo, hi)) / 2;
+          if (c > 0) { lHi = Math.min(hi, mid); rLo = Math.max(lo, mid); } else { lLo = Math.max(lo, mid); rHi = Math.min(hi, mid); }
+        }
+        return { f: best.f, thr: best.thr, l: grow(L, d + 1, lLo, lHi), r: grow(R, d + 1, rLo, rHi) };
+      }
+    }
+    function predTree(t, x) { while (t.leaf === undefined) t = x[t.f] < t.thr ? t.l : t.r; return t.leaf; }
+    function raw(x) { let s = base; for (const t of trees) s += predTree(t, x); return s; }
+    function countSplits(t) { return t.leaf !== undefined ? 0 : 1 + countSplits(t.l) + countSplits(t.r); }
+    return {
+      trees,
+      predict: (x) => (p.objective === "reg" ? raw(x) : sig(raw(x))),
+      splits: () => trees.reduce((s, t) => s + countSplits(t), 0),
+      usedFeatures: () => { const u = new Set(); const walk = (t) => { if (t.leaf !== undefined) return; u.add(t.f); walk(t.l); walk(t.r); }; trees.forEach(walk); return u; },
+    };
+  }
+  XFE.gbm = gbm;
+
+  const W = 640, H = 300, M = { l: 46, r: 16, t: 20, b: 34 };
+
+  /* ================= Split gain explorer (Module 0) ================= */
+  XFE.sim("gain", function (el) {
+    const body = simShell(el, "Simulator", "Split-gain explorer: one node, every candidate split");
+    body.innerHTML = `<div class="sim-cols"><div class="chart-wrap" id="g-chart"></div><div class="controls" id="g-ctl"></div></div><div class="readout" id="g-read"></div><p class="sim-note" id="g-note"></p>`;
+    const r = rng(7);
+    const xs = [], yReg = [], yCls = [];
+    for (let i = 0; i < 16; i++) {
+      const x = 2 + i * 0.75 + r() * 0.4;
+      xs.push(+x.toFixed(2));
+      yReg.push(+(x < 7 ? 20 + r() * 6 : x < 10 ? 34 + r() * 6 : 30 + r() * 5).toFixed(1));
+      yCls.push(x > 8.2 ? (r() < 0.85 ? 1 : 0) : r() < 0.15 ? 1 : 0);
+    }
+    const st = { obj: "reg", lambda: 1, gamma: 0, mcw: 1, pick: null };
+    const ctl = body.querySelector("#g-ctl");
+    seg(ctl, { label: "Objective", value: "reg", options: [["reg", "reg:squarederror"], ["cls", "binary:logistic"]], onChange: (v) => { st.obj = v; st.pick = null; draw(); } });
+    slider(ctl, { id: "g-lam", label: "lambda (L2 on leaf weights)", min: 0, max: 20, step: 0.5, value: 1, onInput: (v) => { st.lambda = v; draw(); } });
+    slider(ctl, { id: "g-gam", label: "gamma (min gain to split)", min: 0, max: 60, step: 1, value: 0, onInput: (v) => { st.gamma = v; draw(); } });
+    slider(ctl, { id: "g-mcw", label: "min_child_weight (Σh per child)", min: 0, max: 6, step: 0.25, value: 1, onInput: (v) => { st.mcw = v; draw(); } });
+    const wrap = body.querySelector("#g-chart");
+    const tip = tooltip(wrap);
+    function draw() {
+      const cls = st.obj === "cls";
+      const y = cls ? yCls : yReg;
+      const n = xs.length;
+      const pred0 = cls ? 0.5 : XFE.mean(y);
+      const g = y.map((v) => pred0 - v), h = y.map(() => (cls ? 0.25 : 1));
+      const G = g.reduce((a, b) => a + b, 0), Hs = h.reduce((a, b) => a + b, 0);
+      const cands = [];
+      for (let k = 0; k < n - 1; k++) {
+        let GL = 0, HL = 0;
+        for (let i = 0; i <= k; i++) { GL += g[i]; HL += h[i]; }
+        const GR = G - GL, HR = Hs - HL;
+        const raw = 0.5 * (GL * GL / (HL + st.lambda) + GR * GR / (HR + st.lambda) - G * G / (Hs + st.lambda));
+        const ok = HL >= st.mcw && HR >= st.mcw;
+        cands.push({ k, thr: (xs[k] + xs[k + 1]) / 2, GL, HL, GR, HR, raw, gain: raw - st.gamma, ok, wl: -GL / (HL + st.lambda), wr: -GR / (HR + st.lambda) });
+      }
+      const valid = cands.filter((c) => c.ok);
+      const best = valid.reduce((b, c) => (!b || c.gain > b.gain ? c : b), null);
+      const sel = st.pick != null ? cands[st.pick] : best;
+      wrap.querySelectorAll("svg").forEach((s) => s.remove());
+      const s = svg(wrap, W, H + 120, "Training points and gain for each candidate split");
+      const x = scale(1.5, 14.5, M.l, W - M.r);
+      const yMin = cls ? -0.15 : 15, yMax = cls ? 1.15 : 45;
+      const yS = scale(yMin, yMax, H - M.b, M.t);
+      axes(s, { x, y: yS, w: W, h: H, m: M, xt: ticks(2, 14, 6), yt: cls ? [0, 1] : ticks(15, 45, 4), yl: cls ? "label y" : "target y", xl: "" });
+      // gain bars
+      const gTop = H + 8, gBot = H + 100;
+      const maxG = Math.max(1e-6, ...cands.map((c) => Math.abs(c.raw)));
+      const gS = scale(0, maxG, gBot, gTop);
+      const lab = S("text", { x: M.l - 6, y: gTop + 4, "text-anchor": "end" }, s); lab.textContent = "gain";
+      S("line", { x1: M.l, x2: W - M.r, y1: gBot, y2: gBot, class: "axis" }, s);
+      cands.forEach((c, i) => {
+        const cx = x(c.thr), bh = gBot - gS(Math.max(0, c.raw));
+        const isSel = sel && c.k === sel.k;
+        S("rect", { x: cx - 7, y: gBot - bh, width: 14, height: Math.max(0, bh), rx: 3, style: `fill:${!c.ok ? "var(--surface-3)" : c.gain <= 0 ? "var(--faint)" : isSel ? "var(--accent)" : "var(--s1)"};opacity:${isSel ? 1 : 0.75}` }, s);
+        const hit = S("rect", { x: cx - 12, y: gTop - 4, width: 24, height: gBot - gTop + 6, style: "fill:transparent;cursor:pointer" }, s);
+        hit.addEventListener("click", () => { st.pick = i; draw(); });
+        hit.addEventListener("pointermove", (ev) => { const q = pt(s, ev); tip.show(q.px, q.py, `x &lt; ${fmt(c.thr, 2)}<br>gain ${fmt(c.raw, 2)} − γ = <b>${fmt(c.gain, 2)}</b>${c.ok ? "" : "<br>blocked: a child has Σh &lt; min_child_weight"}`); });
+        hit.addEventListener("pointerleave", () => tip.hide());
+      });
+      // gamma line
+      if (st.gamma > 0 && st.gamma < maxG) {
+        S("line", { x1: M.l, x2: W - M.r, y1: gS(st.gamma), y2: gS(st.gamma), style: "stroke:var(--crit);stroke-dasharray:4 3" }, s);
+        const t = S("text", { x: W - M.r, y: gS(st.gamma) - 4, "text-anchor": "end", style: "fill:var(--crit)" }, s); t.textContent = "γ";
+      }
+      // selected split + leaf weights
+      if (sel) {
+        const sx = x(sel.thr);
+        S("line", { x1: sx, x2: sx, y1: M.t, y2: H - M.b, style: "stroke:var(--accent);stroke-width:2;stroke-dasharray:5 4" }, s);
+        const leafY = (w) => yS(cls ? 1 / (1 + Math.exp(-w)) : pred0 + w);
+        S("line", { x1: M.l, x2: sx, y1: leafY(sel.wl), y2: leafY(sel.wl), style: "stroke:var(--s2);stroke-width:2" }, s);
+        S("line", { x1: sx, x2: W - M.r, y1: leafY(sel.wr), y2: leafY(sel.wr), style: "stroke:var(--s2);stroke-width:2" }, s);
+      }
+      S("line", { x1: M.l, x2: W - M.r, y1: yS(pred0), y2: yS(pred0), style: "stroke:var(--faint);stroke-dasharray:2 3" }, s);
+      xs.forEach((xv, i) => {
+        S("circle", { cx: x(xv), cy: yS(y[i]), r: 5, style: "fill:var(--s1);stroke:var(--surface);stroke-width:2" }, s);
+      });
+      const read = body.querySelector("#g-read");
+      if (sel) {
+        const take = sel.ok && sel.gain > 0;
+        read.innerHTML = `
+          <div class="stat"><b>${fmt(sel.thr, 2)}</b><span>split x &lt; t</span></div>
+          <div class="stat"><b>${fmt(sel.GL, 2)} / ${fmt(sel.HL, 2)}</b><span>G<sub>L</sub> / H<sub>L</sub></span></div>
+          <div class="stat"><b>${fmt(sel.GR, 2)} / ${fmt(sel.HR, 2)}</b><span>G<sub>R</sub> / H<sub>R</sub></span></div>
+          <div class="stat"><b>${fmt(sel.wl, 3)} | ${fmt(sel.wr, 3)}</b><span>leaf w* = −G/(H+λ)</span></div>
+          <div class="stat ${take ? "good" : "crit"}"><b>${fmt(sel.gain, 2)}</b><span>${take ? "gain − γ > 0: split" : sel.ok ? "gain − γ ≤ 0: pruned" : "blocked by min_child_weight"}</span></div>`;
+      }
+      body.querySelector("#g-note").innerHTML = cls
+        ? `Logistic loss: g = p − y and h = p(1−p) = 0.25 at p = 0.5, so each row carries only 0.25 of hessian. With <code>min_child_weight</code> = 1 a child needs at least 4 rows. On rare-positive data, h shrinks further as p → 0, which is why the guide lowers <code>min_child_weight</code> for extreme imbalance. Click a bar to inspect that split; orange lines are the two leaf values (as probabilities).`
+        : `Squared error: g = ŷ − y and h = 1, so H is just the row count and <code>min_child_weight</code> is a minimum leaf size. Raising λ shrinks leaf weights toward 0 and penalises small children more than big ones. Click any bar to inspect that split; orange lines are the leaf values (before the learning rate).`;
+    }
+    draw();
+  });
+
+  /* ================= Order invariance (Module 1) ================= */
+  XFE.sim("order", function (el) {
+    const body = simShell(el, "Simulator", "Same splits under any monotone transform");
+    body.innerHTML = `<div class="sim-cols"><div class="chart-wrap" id="o-chart"></div><div class="controls" id="o-ctl"></div></div><div class="readout" id="o-read"></div><p class="sim-note" id="o-note"></p>`;
+    const r = rng(11);
+    const n = 120;
+    const raw = [], y = [];
+    for (let i = 0; i < n; i++) {
+      const v = Math.exp(1.2 + r.normal() * 0.9); // skewed flow
+      raw.push(v); y.push(v > 9 ? 1 : 0);
+      if (r() < 0.08) y[i] = 1 - y[i];
+    }
+    const mu = XFE.mean(raw), sd = Math.sqrt(XFE.mean(raw.map((v) => (v - mu) ** 2)));
+    const T = {
+      raw: ["raw x", (v) => v],
+      log: ["log(x)", (v) => Math.log(v)],
+      sq: ["x²", (v) => v * v],
+      z: ["z-score", (v) => (v - mu) / sd],
+      rank: ["rank", null],
+      bad: ["(x − 8)²  ✗ not monotone", (v) => (v - 8) ** 2],
+    };
+    const order = raw.map((v, i) => i).sort((a, b) => raw[a] - raw[b]);
+    const rank = new Array(n); order.forEach((i, k) => (rank[i] = k));
+    let mode = "raw";
+    const ctl = body.querySelector("#o-ctl");
+    const sel = document.createElement("div"); sel.className = "ctl";
+    sel.innerHTML = `<label for="o-t"><span>Transform applied to feature</span></label><select id="o-t" style="font:inherit;padding:6px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg)">${Object.entries(T).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join("")}</select>`;
+    ctl.appendChild(sel);
+    sel.querySelector("select").addEventListener("change", (e) => { mode = e.target.value; draw(); });
+    const wrap = body.querySelector("#o-chart");
+    function bestSplit(v) {
+      const s = v.map((x, i) => i).sort((a, b) => v[a] - v[b]);
+      let best = null; let G1 = 0, N1 = 0; const tot = y.reduce((a, b) => a + b, 0);
+      for (let k = 0; k < n - 1; k++) {
+        G1 += y[s[k]]; N1++;
+        if (v[s[k]] === v[s[k + 1]]) continue;
+        const pL = G1 / N1, pR = (tot - G1) / (n - N1);
+        const sse = N1 * pL * (1 - pL) + (n - N1) * pR * (1 - pR);
+        if (!best || sse < best.sse) best = { sse, thr: (v[s[k]] + v[s[k + 1]]) / 2, left: new Set(s.slice(0, k + 1)) };
+      }
+      return best;
+    }
+    const baseSplit = bestSplit(raw);
+    function draw() {
+      const v = mode === "rank" ? rank.slice() : raw.map(T[mode][1]);
+      const b = bestSplit(v);
+      const same = b.left.size === baseSplit.left.size && [...b.left].every((i) => baseSplit.left.has(i));
+      wrap.querySelectorAll("svg").forEach((s) => s.remove());
+      const h2 = 200;
+      const s = svg(wrap, W, h2, "Rows placed on the transformed feature axis");
+      let lo = Math.min(...v), hi = Math.max(...v);
+      const x = scale(lo, hi, M.l, W - M.r);
+      axes(s, { x, y: (q) => q, w: W, h: h2, m: M, xt: ticks(lo, hi, 6), xf: (q) => (Math.abs(q) >= 1000 ? (q / 1000).toFixed(0) + "k" : +q.toFixed(2)), yt: [] });
+      v.forEach((xv, i) => {
+        const yy = (y[i] ? 50 : 110) + ((i * 37) % 30);
+        S("circle", { cx: x(xv), cy: yy, r: 4, style: `fill:${b.left.has(i) ? "var(--s1)" : "var(--s2)"};stroke:var(--surface);stroke-width:1.5` }, s);
+      });
+      const tx = S("text", { x: 4, y: 64 }, s); tx.textContent = "y = 1";
+      const t0 = S("text", { x: 4, y: 124 }, s); t0.textContent = "y = 0";
+      S("line", { x1: x(b.thr), x2: x(b.thr), y1: M.t, y2: h2 - M.b, style: "stroke:var(--accent);stroke-width:2;stroke-dasharray:5 4" }, s);
+      body.querySelector("#o-read").innerHTML = `
+        <div class="stat"><b>${fmt(b.thr, 3)}</b><span>best threshold (${esc(T[mode][0])})</span></div>
+        <div class="stat"><b>${b.left.size} / ${n - b.left.size}</b><span>rows left / right</span></div>
+        <div class="stat ${same ? "good" : "crit"}"><b>${same ? "identical" : "different"}</b><span>partition vs raw x</span></div>`;
+      body.querySelector("#o-note").innerHTML = same
+        ? `The threshold value changes, but the <em>set of rows</em> sent left is exactly the same as for raw x. Blue = left child, orange = right child. Trees only ever ask “is x below t?”, so any strictly increasing transform yields the same partitions, the same gains and the same model.`
+        : `A non-monotone transform reorders rows: values far below and far above 8 now land together, so the tree can no longer isolate “x &gt; 9” in one split. This is a genuinely <em>new</em> feature, which is the only kind of transform that changes a tree model.`;
+    }
+    draw();
+  });
+
+  /* ================= Diagonal boundary staircase (Module 1) ================= */
+  XFE.sim("staircase", function (el) {
+    const body = simShell(el, "Simulator", "Axis-aligned splits vs a diagonal boundary");
+    body.innerHTML = `<div class="sim-cols"><div class="chart-wrap" id="st-chart"></div><div class="controls" id="st-ctl"></div></div><div class="readout" id="st-read"></div><p class="sim-note" id="st-note"></p>`;
+    const r = rng(3);
+    const mk = (n, seed) => { const rr = rng(seed); const X = [], y = []; for (let i = 0; i < n; i++) { const a = rr(), b = rr(); X.push([a, b]); y.push(a > b ? 1 : 0); } return { X, y }; };
+    const train = mk(160, 5), test = mk(2000, 9);
+    for (let i = 0; i < train.y.length; i++) if (r() < 0.04) train.y[i] = 1 - train.y[i];
+    const st = { trees: 10, depth: 2, diff: false };
+    const ctl = body.querySelector("#st-ctl");
+    slider(ctl, { id: "st-n", label: "Number of trees", min: 1, max: 100, value: 10, onInput: (v) => { st.trees = v; draw(); } });
+    slider(ctl, { id: "st-d", label: "max_depth", min: 1, max: 4, value: 2, onInput: (v) => { st.depth = v; draw(); } });
+    toggle(ctl, { id: "st-diff", label: "Add engineered feature <code>a − b</code>", value: false, onChange: (v) => { st.diff = v; draw(); } });
+    const wrap = body.querySelector("#st-chart");
+    function feats(x) { return st.diff ? [x[0], x[1], x[0] - x[1]] : [x[0], x[1]]; }
+    function draw() {
+      const m = gbm(train.X.map(feats), train.y, { trees: st.trees, depth: st.depth, eta: 0.3, lambda: 1, objective: "cls" });
+      let acc = 0; test.X.forEach((x, i) => { acc += (m.predict(feats(x)) > 0.5 ? 1 : 0) === test.y[i] ? 1 : 0; });
+      acc /= test.X.length;
+      wrap.querySelectorAll("svg").forEach((s) => s.remove());
+      const size = 340, pad = 30;
+      const s = svg(wrap, size + pad + 10, size + pad + 10, "Decision regions learned by the model");
+      const N = 44, cell = size / N;
+      for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+        const a = (i + 0.5) / N, b = (j + 0.5) / N;
+        const p = m.predict(feats([a, b]));
+        S("rect", { x: pad + i * cell, y: 10 + (N - 1 - j) * cell, width: cell + 0.3, height: cell + 0.3, style: `fill:${p > 0.5 ? "var(--s1)" : "var(--s2)"};opacity:${(0.12 + Math.abs(p - 0.5) * 0.7).toFixed(2)}` }, s);
+      }
+      S("line", { x1: pad, y1: 10 + size, x2: pad + size, y2: 10, style: "stroke:var(--fg);stroke-width:1.5;stroke-dasharray:5 4" }, s);
+      train.X.forEach((x, i) => S("circle", { cx: pad + x[0] * size, cy: 10 + (1 - x[1]) * size, r: 3.2, style: `fill:${train.y[i] ? "var(--s1)" : "var(--s2)"};stroke:var(--surface);stroke-width:1.2` }, s));
+      const ta = S("text", { x: pad + size / 2, y: size + pad + 6, "text-anchor": "middle" }, s); ta.textContent = "feature a";
+      const tb = S("text", { x: 10, y: 10 + size / 2, "text-anchor": "middle", transform: `rotate(-90 10 ${10 + size / 2})` }, s); tb.textContent = "feature b";
+      const used = m.usedFeatures();
+      body.querySelector("#st-read").innerHTML = `
+        <div class="stat ${acc > 0.97 ? "good" : acc > 0.9 ? "warn" : "crit"}"><b>${XFE.pct(acc, 1)}</b><span>test accuracy</span></div>
+        <div class="stat"><b>${m.splits()}</b><span>splits used in total</span></div>
+        <div class="stat"><b>${st.diff ? (used.has(2) ? (used.size === 1 ? "a − b only" : "a − b + raw") : "raw only") : "a, b"}</b><span>features the trees split on</span></div>`;
+      body.querySelector("#st-note").innerHTML = st.diff
+        ? `With <code>a − b</code> available, the first split <code>a − b &lt; 0</code> captures the whole boundary. The remaining trees only chase the 4% label noise. One feature replaced a staircase of splits.`
+        : `The true boundary is the dashed diagonal (label = a &gt; b). Every split is horizontal or vertical, so the model builds a staircase: more trees give a finer staircase, but it never generalises cleanly and wastes depth. Turn on <code>a − b</code> to see the difference.`;
+    }
+    draw();
+  });
+
+  /* ================= Linear trend, extrapolation, monotone (Module 1) ================= */
+  XFE.sim("linear", function (el) {
+    const body = simShell(el, "Simulator", "Staircases, extrapolation and monotone constraints");
+    body.innerHTML = `<div class="sim-cols"><div class="chart-wrap" id="ln-chart"></div><div class="controls" id="ln-ctl"></div></div><div class="readout" id="ln-read"></div><div class="legend" id="ln-leg"></div><p class="sim-note" id="ln-note"></p>`;
+    const st = { trees: 40, noise: 4, target: "level", mono: false, n: 60 };
+    const ctl = body.querySelector("#ln-ctl");
+    slider(ctl, { id: "ln-t", label: "Number of trees", min: 1, max: 200, value: 40, onInput: (v) => { st.trees = v; draw(); } });
+    slider(ctl, { id: "ln-noise", label: "Noise (std of y)", min: 0, max: 12, step: 0.5, value: 4, onInput: (v) => { st.noise = v; draw(); } });
+    slider(ctl, { id: "ln-n", label: "Training rows", min: 15, max: 200, value: 60, onInput: (v) => { st.n = v; draw(); } });
+    seg(ctl, { label: "Target", value: "level", options: [["level", "y (level)"], ["resid", "y − baseline"]], onChange: (v) => { st.target = v; draw(); } });
+    toggle(ctl, { id: "ln-m", label: "<code>monotone_constraints</code> = (1) on x", value: false, onChange: (v) => { st.mono = v; draw(); } });
+    const wrap = body.querySelector("#ln-chart");
+    const tip = tooltip(wrap);
+    function draw() {
+      const r = rng(21);
+      const X = [], y = [];
+      for (let i = 0; i < st.n; i++) { const x = r() * 10; X.push([x]); y.push(3 * x + 5 + r.normal() * st.noise); }
+      // baseline: least squares line on training data (what a "naive" model or physics gives)
+      const mx = XFE.mean(X.map((v) => v[0])), my = XFE.mean(y);
+      let sxy = 0, sxx = 0; X.forEach((v, i) => { sxy += (v[0] - mx) * (y[i] - my); sxx += (v[0] - mx) ** 2; });
+      const b1 = sxy / sxx, b0 = my - b1 * mx;
+      const base = (x) => b0 + b1 * x;
+      const tgt = st.target === "resid" ? y.map((v, i) => v - base(X[i][0])) : y;
+      const m = gbm(X, tgt, { trees: st.trees, depth: 2, eta: 0.2, lambda: 1, monotone: st.mono && st.target === "level" ? [1] : st.mono ? [0] : null });
+      const pred = (x) => m.predict([x]) + (st.target === "resid" ? base(x) : 0);
+      wrap.querySelectorAll("svg").forEach((s) => s.remove());
+      const s = svg(wrap, W, H, "Model prediction across and beyond the training range");
+      const x = scale(0, 15, M.l, W - M.r), yS = scale(-5, 60, H - M.b, M.t);
+      S("rect", { x: x(10), y: M.t, width: x(15) - x(10), height: H - M.b - M.t, style: "fill:var(--warn-soft)" }, s);
+      const lab = S("text", { x: x(12.5), y: M.t + 14, "text-anchor": "middle", style: "fill:var(--warn)" }, s); lab.textContent = "no training data here";
+      axes(s, { x, y: yS, w: W, h: H, m: M, xt: ticks(0, 15, 6), yt: ticks(0, 60, 4), xl: "x (e.g. demand driver)", yl: "y" });
+      S("path", { d: path([[x(0), yS(5)], [x(15), yS(50)]]), style: "stroke:var(--faint);stroke-width:1.5;stroke-dasharray:4 4;fill:none" }, s);
+      X.forEach((v, i) => S("circle", { cx: x(v[0]), cy: yS(y[i]), r: 3.5, style: "fill:var(--s1);opacity:.55" }, s));
+      const pts = []; for (let k = 0; k <= 300; k++) { const xv = (k / 300) * 15; pts.push([x(xv), yS(pred(xv))]); }
+      S("path", { d: path(pts), style: "stroke:var(--s2);stroke-width:2.2;fill:none" }, s);
+      // metrics
+      const rr = rng(99); let inE = 0, outE = 0, ni = 0, no = 0, nonMono = 0, prev = -Infinity;
+      for (let k = 0; k < 400; k++) { const xv = rr() * 15; const e = (pred(xv) - (3 * xv + 5)) ** 2; if (xv <= 10) { inE += e; ni++; } else { outE += e; no++; } }
+      for (let k = 0; k <= 200; k++) { const v = pred((k / 200) * 10); if (v < prev - 1e-9) nonMono++; prev = v; }
+      body.querySelector("#ln-read").innerHTML = `
+        <div class="stat"><b>${fmt(Math.sqrt(inE / ni), 2)}</b><span>RMSE vs truth, x ≤ 10</span></div>
+        <div class="stat ${Math.sqrt(outE / no) > 5 ? "crit" : "good"}"><b>${fmt(Math.sqrt(outE / no), 2)}</b><span>RMSE vs truth, x &gt; 10</span></div>
+        <div class="stat ${nonMono ? "warn" : "good"}"><b>${nonMono}</b><span>downward wiggles in x ≤ 10</span></div>`;
+      body.querySelector("#ln-leg").innerHTML = `<span><i class="dot" style="background:var(--s1)"></i>training rows</span><span><i style="background:var(--s2)"></i>model prediction</span><span><i style="background:var(--faint)"></i>true relationship y = 3x + 5</span>`;
+      body.querySelector("#ln-note").innerHTML = st.target === "resid"
+        ? `The trees now model only what the baseline misses. The linear part is carried by the baseline, so the prediction keeps rising past x = 10. ${st.mono ? "(The monotone constraint is applied to the residual model, where it is not meaningful, so it is ignored here.)" : ""}`
+        : st.mono
+          ? `With a monotone constraint the curve can only step upward: noise can no longer pull it into downward wiggles. The constraint adds no information, so the line still goes flat past x = 10.`
+          : `The trees approximate y = 3x with a staircase and go flat past the last training value: leaves are constants, so predictions cannot leave the training range. Raise the noise and lower the rows to watch noisy downward wiggles appear, then try the monotone constraint or switch the target to y − baseline.`;
+    }
+    draw();
+  });
+
+  /* ================= Histogram binning (Module 0/1) ================= */
+  XFE.sim("binning", function (el) {
+    const body = simShell(el, "Simulator", "Histogram binning: where max_bin puts its cut points");
+    body.innerHTML = `<div class="sim-cols"><div class="chart-wrap" id="b-chart"></div><div class="controls" id="b-ctl"></div></div><div class="readout" id="b-read"></div><p class="sim-note" id="b-note"></p>`;
+    // three pressure zones with different setpoints; alarm label = reading below own setpoint by > 0.4 psi
+    const r = rng(41);
+    const SP = [42, 55, 71];
+    const rows = [];
+    for (let i = 0; i < 3000; i++) {
+      const z = i % 3, sp = SP[z];
+      const wide = r() < 0.55; // most of the time the zone is far from setpoint (filling/drawing)
+      const p = wide ? sp + (r() - 0.35) * 40 : sp + r.normal() * 0.9;
+      rows.push({ z, p, dev: p - sp, y: p < sp - 0.4 ? 1 : 0 });
+    }
+    const st = { bins: 32, feat: "raw" };
+    const ctl = body.querySelector("#b-ctl");
+    slider(ctl, { id: "b-n", label: "max_bin", min: 4, max: 256, value: 32, onInput: (v) => { st.bins = v; draw(); } });
+    seg(ctl, { label: "Feature", value: "raw", options: [["raw", "pressure"], ["dev", "pressure − zone setpoint"]], onChange: (v) => { st.feat = v; draw(); } });
+    const wrap = body.querySelector("#b-chart");
+    function quantileCuts(vals, nb) {
+      const s = vals.slice().sort((a, b) => a - b); const cuts = [];
+      for (let k = 1; k < nb; k++) { const c = s[Math.floor((k / nb) * s.length)]; if (!cuts.length || c > cuts[cuts.length - 1]) cuts.push(c); }
+      return cuts;
+    }
+    function draw() {
+      const vals = rows.map((q) => (st.feat === "raw" ? q.p : q.dev));
+      const cuts = quantileCuts(vals, st.bins);
+      // best achievable accuracy: raw needs a cut near each setpoint-0.4 (tree can separate zones); dev needs one cut near -0.4
+      const targets = st.feat === "raw" ? SP.map((s) => s - 0.4) : [-0.4];
+      const nearest = targets.map((t) => cuts.reduce((b, c) => (Math.abs(c - t) < Math.abs(b - t) ? c : b), Infinity));
+      let correct = 0;
+      rows.forEach((q) => {
+        const v = st.feat === "raw" ? q.p : q.dev;
+        const c = st.feat === "raw" ? nearest[q.z] : nearest[0];
+        correct += (v < c ? 1 : 0) === q.y ? 1 : 0;
+      });
+      const acc = correct / rows.length;
+      wrap.querySelectorAll("svg").forEach((s) => s.remove());
+      const s = svg(wrap, W, 230, "Bin cut points over the feature distribution");
+      const lo = st.feat === "raw" ? 15 : -30, hi = st.feat === "raw" ? 100 : 30;
+      const x = scale(lo, hi, M.l, W - M.r);
+      const nb = 85, hist = new Array(nb).fill(0);
+      vals.forEach((v) => { const k = Math.floor(((v - lo) / (hi - lo)) * nb); if (k >= 0 && k < nb) hist[k]++; });
+      const mh = Math.max(...hist); const yS = scale(0, mh, 196, 40);
+      axes(s, { x, y: yS, w: W, h: 230, m: { l: M.l, r: M.r, t: 30, b: 34 }, xt: ticks(lo, hi, 8), yt: [] });
+      hist.forEach((c, k) => { const x0 = x(lo + (k / nb) * (hi - lo)); S("rect", { x: x0 + 0.5, y: yS(c), width: Math.max(0, (W - M.l - M.r) / nb - 1), height: 196 - yS(c), style: "fill:var(--s1);opacity:.35" }, s); });
+      cuts.forEach((c) => { if (c >= lo && c <= hi) S("line", { x1: x(c), x2: x(c), y1: 26, y2: 196, style: "stroke:var(--fg);stroke-width:.8;opacity:.55" }, s); });
+      targets.forEach((t) => { S("line", { x1: x(t), x2: x(t), y1: 16, y2: 196, style: "stroke:var(--crit);stroke-width:2" }, s); const tt = S("text", { x: x(t), y: 12, "text-anchor": "middle", style: "fill:var(--crit)" }, s); tt.textContent = "needed"; });
+      const miss = targets.map((t, i) => Math.abs(nearest[i] - t));
+      body.querySelector("#b-read").innerHTML = `
+        <div class="stat"><b>${cuts.length}</b><span>distinct cut points</span></div>
+        <div class="stat ${Math.max(...miss) < 0.15 ? "good" : Math.max(...miss) < 0.5 ? "warn" : "crit"}"><b>${fmt(Math.max(...miss), 2)} psi</b><span>worst gap: needed vs nearest cut</span></div>
+        <div class="stat ${acc > 0.99 ? "good" : acc > 0.97 ? "warn" : "crit"}"><b>${XFE.pct(acc, 1)}</b><span>best accuracy using these cuts</span></div>`;
+      body.querySelector("#b-note").innerHTML = st.feat === "raw"
+        ? `Three zones run at different setpoints (42, 55, 71 psi). The alarm fires 0.4 psi below each one, so a tree on raw pressure needs a cut close to three different values (red), plus splits to tell zones apart. Quantile cuts (grey) are spread over the whole range, so at low <code>max_bin</code> the nearest cut can be over a psi away.`
+        : `The deviation feature puts every zone's critical region on top of each other near 0, where the data is dense. Quantile bins concentrate there automatically, so even a small <code>max_bin</code> lands a cut right where it matters, and one split serves all zones.`;
+    }
+    draw();
+  });
+
+  /* ================= Retransformation bias (Module 1) ================= */
+  XFE.sim("logbias", function (el) {
+    const body = simShell(el, "Simulator", "Training on log1p(y), reporting on y");
+    body.innerHTML = `<div class="sim-cols"><div class="chart-wrap" id="lb-chart"></div><div class="controls" id="lb-ctl"></div></div><div class="readout" id="lb-read"></div><p class="sim-note">A perfect model trained with squared error on <code>log1p(y)</code> predicts the mean of log1p(y). Back-transforming with <code>expm1</code> gives roughly the <em>median</em> of y, not the mean. The gap grows with the spread of the target. Sum those predictions over a month of daily flow and the total comes out low by the bias shown.</p>`;
+    const st = { sigma: 0.8 };
+    const ctl = body.querySelector("#lb-ctl");
+    slider(ctl, { id: "lb-s", label: "Spread of log(y) (σ)", min: 0.1, max: 1.6, step: 0.05, value: 0.8, onInput: (v) => { st.sigma = v; draw(); } });
+    const wrap = body.querySelector("#lb-chart");
+    function draw() {
+      const r = rng(5); const ys = [];
+      for (let i = 0; i < 4000; i++) ys.push(Math.exp(3 + r.normal() * st.sigma));
+      const mean = XFE.mean(ys);
+      const back = Math.expm1(XFE.mean(ys.map((v) => Math.log1p(v))));
+      const sorted = ys.slice().sort((a, b) => a - b); const med = sorted[2000];
+      wrap.querySelectorAll("svg").forEach((s) => s.remove());
+      const s = svg(wrap, W, 230, "Distribution of y with mean and back-transformed prediction");
+      const hi = sorted[Math.floor(0.985 * ys.length)];
+      const x = scale(0, hi, M.l, W - M.r);
+      const nb = 60, hist = new Array(nb).fill(0);
+      ys.forEach((v) => { const k = Math.floor((v / hi) * nb); if (k < nb) hist[k]++; });
+      const yS = scale(0, Math.max(...hist), 196, 30);
+      axes(s, { x, y: yS, w: W, h: 230, m: { l: M.l, r: M.r, t: 30, b: 34 }, xt: ticks(0, hi, 6), xf: (v) => Math.round(v), yt: [] });
+      hist.forEach((c, k) => S("rect", { x: x((k / nb) * hi) + 0.5, y: yS(c), width: Math.max(0, (W - M.l - M.r) / nb - 1), height: 196 - yS(c), style: "fill:var(--s1);opacity:.4" }, s));
+      [[mean, "var(--s3)", "true mean"], [back, "var(--s2)", "expm1(mean log1p)"]].forEach(([v, c, l], i) => {
+        S("line", { x1: x(v), x2: x(v), y1: 24, y2: 196, style: `stroke:${c};stroke-width:2.5` }, s);
+        const t = S("text", { x: x(v) + (i ? -4 : 4), y: 20 + i * 0, "text-anchor": i ? "end" : "start", style: "fill:var(--fg)" }, s); t.textContent = l;
+      });
+      const bias = back / mean - 1;
+      body.querySelector("#lb-read").innerHTML = `
+        <div class="stat"><b>${fmt(mean, 1)}</b><span>true mean of y</span></div>
+        <div class="stat"><b>${fmt(back, 1)}</b><span>back-transformed prediction</span></div>
+        <div class="stat"><b>${fmt(med, 1)}</b><span>median of y</span></div>
+        <div class="stat ${Math.abs(bias) > 0.1 ? "crit" : Math.abs(bias) > 0.03 ? "warn" : "good"}"><b>${XFE.pct(bias, 1)}</b><span>bias of totals</span></div>`;
+    }
+    draw();
+  });
+})();

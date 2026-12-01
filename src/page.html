@@ -1,0 +1,55 @@
+<title>XGBoost Feature Lab</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="An interactive course on feature engineering for XGBoost: split mechanics, tabular and time-series features, leakage, validation, SHAP and imbalanced data.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Instrument+Sans:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="assets/styles.css">
+
+<div class="topbar">
+  <a class="brand" href="#home">
+    <svg class="brand-mark" viewBox="0 0 30 30" aria-hidden="true"><rect x="1" y="1" width="28" height="28" rx="7" style="fill:var(--accent)"/><path d="M15 6v6M15 12l-6 5M15 12l6 5M9 17v6M21 17l-3 6M21 17l3 6" style="stroke:var(--accent-ink);stroke-width:2;fill:none;stroke-linecap:round"/></svg>
+    <span><b>XGBoost Feature Lab</b></span>
+  </a>
+  <button class="menu-btn" id="menu-btn" type="button">Menu</button>
+</div>
+
+<div class="app">
+  <aside class="side" id="side" aria-label="Course navigation">
+    <a class="brand" href="#home">
+      <svg class="brand-mark" viewBox="0 0 30 30" aria-hidden="true"><rect x="1" y="1" width="28" height="28" rx="7" style="fill:var(--accent)"/><path d="M15 6v6M15 12l-6 5M15 12l6 5M9 17v6M21 17l-3 6M21 17l3 6" style="stroke:var(--accent-ink);stroke-width:2;fill:none;stroke-linecap:round"/></svg>
+      <span><b>XGBoost Feature Lab</b><span>feature engineering, in depth</span></span>
+    </a>
+    <div class="search" role="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+      <input id="q" type="search" placeholder="Search  ( / )" aria-label="Search the course" autocomplete="off">
+      <div class="search-results" id="search-results" hidden></div>
+    </div>
+    <nav class="nav" id="nav"></nav>
+    <div class="side-foot">
+      <button class="chip-btn" id="theme-btn" type="button">Theme: system</button>
+      <button class="chip-btn" id="reset-btn" type="button">Reset progress</button>
+    </div>
+  </aside>
+  <main id="main" tabindex="-1">
+    <p class="sim-note">Loading the course…</p>
+  </main>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/js/core.js"></script>
+<script src="assets/js/sims/sims-basics.js"></script>
+<script src="assets/js/sims/sims-features.js"></script>
+<script src="assets/js/sims/sims-timeseries.js"></script>
+<script src="assets/js/sims/sims-validation.js"></script>
+<script src="assets/js/content/home.js"></script>
+<script src="assets/js/content/m0-internals.js"></script>
+<script src="assets/js/content/m1-how-xgb-sees.js"></script>
+<script src="assets/js/content/m2-tabular.js"></script>
+<script src="assets/js/content/m3-timeseries.js"></script>
+<script src="assets/js/content/m4-validation.js"></script>
+<script src="assets/js/content/m5-selection-shap.js"></script>
+<script src="assets/js/content/m6-imbalanced.js"></script>
+<script src="assets/js/content/lab.js"></script>
+<script src="assets/js/content/reference.js"></script>
+<script>XFE.start();</script>
