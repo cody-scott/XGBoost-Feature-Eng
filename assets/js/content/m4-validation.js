@@ -469,26 +469,37 @@ print(sorted(gain.items(), key=lambda kv: -kv[1])[:10])   # the drifting feature
   <div data-sim="psi"></div>
   ${XFE.code({
     sql: `
--- Daily PSI per feature against training deciles (deciles stored at training time)
-with bins as (
-  select
-    l.scored_date,
-    d.feature_name,
-    width_bucket(l.feature_value, d.cut_points) as bin  -- your binning UDF or a case expression
-  from {{ ref('fct_scored_features_long') }} l
-  join {{ ref('training_feature_deciles') }} d using (feature_name)
+-- Daily PSI per feature against training deciles.
+-- training_feature_bins is saved at training time: one row per (feature_name, bin)
+-- with lower/upper edges; bin 1 has lower = -inf, bin 10 has upper = +inf, p_train = 0.1.
+with days as (
+  select distinct scored_date, feature_name from {{ ref('fct_scored_features_long') }}
 ),
-prod as (
-  select scored_date, feature_name, bin,
-         count(*) / sum(count(*)) over (partition by scored_date, feature_name) as p_prod
-  from bins group by 1, 2, 3
+grid as (   -- every day x feature x bin, so empty bins still count
+  select d.scored_date, d.feature_name, b.bin, b.lower_edge, b.upper_edge, b.p_train
+  from days d
+  join {{ ref('training_feature_bins') }} b using (feature_name)
+),
+counts as (
+  select g.scored_date, g.feature_name, g.bin, g.p_train, count(l.feature_value) as n
+  from grid g
+  left join {{ ref('fct_scored_features_long') }} l
+    on  l.scored_date  = g.scored_date
+    and l.feature_name = g.feature_name
+    and l.feature_value >= g.lower_edge
+    and l.feature_value <  g.upper_edge
+  group by 1, 2, 3, 4
+),
+shares as (
+  select *, n / nullif(sum(n) over (partition by scored_date, feature_name), 0) as p_prod
+  from counts
 )
 select
-  p.scored_date, p.feature_name,
-  sum((p.p_prod - 0.1) * ln(greatest(p.p_prod, 1e-4) / 0.1)) as psi   -- 10% per training decile
-from prod p
+  scored_date, feature_name,
+  sum((greatest(p_prod, 1e-4) - p_train) * ln(greatest(p_prod, 1e-4) / p_train)) as psi
+from shares
 group by 1, 2`,
-  }, "Replace width_bucket with your own bin assignment. Snowflake's WIDTH_BUCKET takes equal-width bounds, so for decile cuts use a CASE expression or a small UDF.")}
+  }, "Nulls fall in no bin, so track the missing rate as its own metric. The floor of 1e-4 stops an empty bin from producing ln(0).")}
 
   <h3>Prediction drift</h3>
   <p>Monitor the distribution of outputs over time. It is available immediately, long before actuals arrive. A sudden shift in predicted failure probability usually means an upstream feature changed.</p>
