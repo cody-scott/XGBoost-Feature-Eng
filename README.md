@@ -1,5 +1,7 @@
 # XGBoost Feature Lab
 
+**[Open the course →](https://cody-scott.github.io/XGBoost-Feature-Eng/)**
+
 An interactive course on feature engineering for XGBoost. It covers split mechanics, tabular and time-series features, leakage and validation, feature selection with SHAP, and imbalanced data. Examples use water-utility sensor data and desk bookings, with code in polars, Snowflake SQL and dbt.
 
 ## What's inside
