@@ -27,7 +27,17 @@ python3 -m http.server 8000
 # open http://localhost:8000/
 ```
 
-It also works on GitHub Pages: serve the repository root.
+## Deployment
+
+`.github/workflows/pages.yml` runs on every push and pull request:
+
+1. Syntax-checks every JavaScript file.
+2. Fails if `index.html` is out of date with `src/page.html` (run `python3 build.py` and commit).
+3. Loads every page in headless Chromium at desktop and phone widths (`tests/check-pages.js`) and fails on script errors, unrendered simulators or quizzes, or sideways scrolling.
+
+Pushes to `main` that pass are deployed to GitHub Pages (Settings → Pages → Source: GitHub Actions).
+
+To run the page check locally: `npm install --no-save playwright && npx playwright install chromium`, start `python3 -m http.server 8000`, then `node tests/check-pages.js`.
 
 ## Editing
 

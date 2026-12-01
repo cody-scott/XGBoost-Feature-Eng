@@ -1,2 +1,4 @@
 _simtest.html
 __pycache__/
+node_modules/
+_site/
