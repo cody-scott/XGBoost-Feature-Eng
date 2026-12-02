@@ -162,7 +162,7 @@
     ["tweedie_variance_power", "1.5", "Variance power for reg:tweedie.", "Many zeros plus a long tail.", "1.1 to 1.9"],
     ["eval_metric", "by objective (rmse, logloss, …)", "Metric for evaluation and early stopping.", "Use 'aucpr' for rare positives; ROC-AUC looks optimistic.", "'aucpr', 'rmse', 'mae', 'poisson-nloglik'"],
     ["scale_pos_weight", "1", "Multiplies the gradient/hessian of positive rows.", "Imbalance handling; distorts probabilities, so recalibrate if you need them.", "n_neg / n_pos, or its square root"],
-    ["max_delta_step", "0 (0.7 for count:poisson)", "Caps the size of each leaf update.", "Stabilises logistic training under extreme imbalance.", "1 to 10"],
+    ["max_delta_step", "0 (no cap)", "Caps the size of each leaf update. count:poisson also uses it to inflate the Hessian by e^max_delta_step, with 0.7 used when unset, which roughly halves each step without capping it. Setting it explicitly does both.", "Stabilises logistic training under extreme imbalance.", "1 to 10"],
     ["min_child_weight", "1", "Minimum sum of hessians in a child.", "For squared error it is a minimum row count. For logistic, h = p(1 − p) is tiny on rare positives, so lower it.", "0.1 to 20"],
     ["gamma (min_split_loss)", "0", "Minimum gain needed to make a split.", "Prunes splits found in noise features.", "0 to 10"],
     ["lambda (reg_lambda)", "1", "L2 penalty on leaf weights; appears in w* = −G/(H + λ).", "Shrinks leaves built on few rows.", "0 to 10"],
