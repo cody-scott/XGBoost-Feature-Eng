@@ -41,8 +41,8 @@ XFE.quiz("m1-q-sentinel", {
 XFE.quiz("m1-q-id", {
   q: "A desk-occupancy model includes desk_id as a native categorical. It must predict for a new building that opens next month. What is the problem?",
   opts: [
-    { t: "Every new desk_id is unseen, so it follows the missing-value default path. The model loses whatever it learned per desk, and the new desks get no useful signal from the ID.", ok: true, why: "Unseen categories follow the default path, and the ID carried no transferable information." },
-    { t: "XGBoost cannot score rows with unseen categories and will fail.", why: "It scores them using the default direction." },
+    { t: "Every new desk_id is unseen, so at each split on desk_id it is routed like a category that was not chosen. The model loses whatever it learned per desk, and the new desks get no useful signal from the ID.", ok: true, why: "Unseen categories go to the not-chosen side of each split, and the ID carried no transferable information." },
+    { t: "XGBoost cannot score rows with unseen categories and will fail.", why: "It scores them, routing each unseen category to the not-chosen side of the split." },
     { t: "None, because native categoricals generalise across IDs.", why: "Partitions of IDs are memorised sets of specific desks." },
     { t: "The ID should be one-hot encoded instead.", why: "One-hot has the same problem: new desks have all-zero columns." },
   ],
@@ -126,7 +126,7 @@ XFE.page({
     polars: `
 import polars as pl
 
-# Target as a ratio to the trailing 28-day same-hour median, per tag.
+# Target as a ratio to the trailing 28-day median of all hours, per tag.
 # Only past data: shift(24) so the window ends one day before the row.
 df = df.sort("tag_id", "hour_ts").with_columns(
     pl.col("flow_lps")
@@ -253,9 +253,9 @@ from {{ source('scada', 'readings') }}
   <h2>Native categoricals</h2>
   <p>With <code>enable_categorical=True</code> and a categorical dtype, XGBoost splits on a <em>partition</em> of categories ({A, C} left, {B, D} right) instead of needing one-hot columns.</p>
   <ul>
-    <li><code>max_cat_to_onehot</code> (default 4): below this cardinality it uses one-vs-rest splits.</li>
+    <li><code>max_cat_to_onehot</code>: below this cardinality it uses one-vs-rest splits, above it partition splits. The default was 4 before XGBoost 3.5 and is UINT32_MAX (always one-vs-rest) from 3.5, so set it explicitly.</li>
     <li>Works well up to a few hundred levels. Beyond that, partition splits overfit: prefer frequency or out-of-fold target encoding (Module 2).</li>
-    <li>Unseen categories at inference follow the default (missing) path.</li>
+    <li>Unseen categories at inference go to the “not chosen” side of every categorical split, as XGBoost's docs state. Since 3.1 the Python API re-codes dataframe categories against the training set automatically, but that cannot help a category it has never seen.</li>
   </ul>
   ${XFE.code({
     polars: `
@@ -271,7 +271,7 @@ X = df.select(feature_cols).to_pandas()
 model = xgb.XGBRegressor(
     tree_method="hist",
     enable_categorical=True,
-    max_cat_to_onehot=4,     # one-vs-rest below 4 levels
+    max_cat_to_onehot=4,     # set explicitly: default is UINT32_MAX since 3.5
     max_cat_threshold=32,    # cap categories per split side
 )
 model.fit(X, df["y"].to_numpy())

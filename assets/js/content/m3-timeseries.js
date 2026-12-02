@@ -127,30 +127,34 @@ group by tag_id, date_trunc('hour', ts)`,
   <p>Include static attributes: zone, municipality, elevation, sensor type, pipe diameter, the DMA's customer mix. Add an encoded series ID only if you will predict known series forever; it lets the model memorise per-tag quirks but gives nothing for a new tag. Module 1 covers this trade-off for IDs in general.</p>
   ${XFE.code({
     polars: `
-# trailing 28-day median per tag, as of each hour, using only landed data
+# Rows are forecast origins T. The scale is the trailing 28-day median as of
+# T - latency, so it is known at T and the same value serves every horizon.
 LAT = 2  # hours of ingestion latency
 feat = (
     hourly.sort("tag_id", "hour_ts")
     .with_columns(
         pl.col("v_avg").shift(LAT).rolling_median(window_size=28 * 24, min_samples=7 * 24)
-        .over("tag_id").alias("scale_28d")
+        .over("tag_id").alias("scale_28d"),
+        pl.col("v_avg").shift(LAT).over("tag_id").alias("last_avg"),
     )
-    .with_columns(
-        (pl.col("v_avg") / pl.col("scale_28d")).alias("y_scaled"),          # target
-        (pl.col("v_avg").shift(LAT) / pl.col("scale_28d")).over("tag_id").alias("last_scaled"),
-    )
+    .with_columns((pl.col("last_avg") / pl.col("scale_28d")).alias("last_scaled"))
 )
-# prediction on the original scale: y_hat = y_scaled_hat * scale_28d`,
+# Target for horizon h: the value at T + h divided by the ORIGIN's scale_28d
+# (see the multi-horizon table on the targets page). Never rescale with the
+# target row's own trailing window: for h >= 1 it reaches past T - latency.
+# prediction on the original scale: y_hat = y_scaled_hat * scale_28d (from the origin row)`,
     sql: `
 select
     s.*,
     avg(v_avg) over (
         partition by tag_id order by hour_ts
         rows between 673 preceding and 2 preceding      -- 28 days, ending at T - 2h
-    )                                                as scale_28d,
-    v_avg / nullif(scale_28d, 0)                     as y_scaled
-from {{ ref('int_tag_hourly_spine') }} s`,
-  }, "Per-series scaling with a trailing window. Snowflake's MEDIAN window function accepts no ROWS frame, so the SQL uses a trailing mean; for a robust median, take daily medians first and average those. polars needs min_samples (min_periods in older versions) to avoid early NaNs being treated as valid.")}
+    )                                                as scale_28d,      -- s.hour_ts is the origin T
+    lag(v_avg, 2) over (partition by tag_id order by hour_ts)
+      / nullif(scale_28d, 0)                         as last_scaled
+from {{ ref('int_tag_hourly_spine') }} s
+-- target for horizon h: y(T + h) / scale_28d of this origin row`,
+  }, "Per-series scaling with a trailing window anchored at the forecast origin. Divide the target at T + h by the origin's scale, not by a window ending at the target hour, which would read hours after T − latency. Snowflake's MEDIAN window function accepts no ROWS frame, so the SQL uses a trailing mean; for a robust median, take daily medians first and average those. polars needs min_samples (min_periods in older versions) to avoid early NaNs being treated as valid.")}
   <div data-quiz="m3-q-global"></div>
   `,
 });
@@ -366,7 +370,7 @@ XFE.page({
     sql: `
 -- hour-of-week profile, trailing 8 weeks, as-of each row
 avg(avg_flow) over (
-  partition by tag_id, dayofweek(hour_ts), hour(hour_ts)
+  partition by tag_id, dayofweekiso(hour_local), hour(hour_local)
   order by hour_ts
   rows between 8 preceding and 1 preceding
 ) as profile_how_8w`,
@@ -383,7 +387,7 @@ feat = feat.with_columns(
     (pl.col("last_avg") - pl.col("profile_how_8w")).alias("dev_from_profile"),
     (pl.col("last_avg") / pl.col("profile_how_8w")).alias("ratio_to_profile"),
 )`,
-  }, "Partitioning by tag, weekday and hour makes each partition one row per week, so “8 preceding and 1 preceding” means the previous 8 weeks. Snowflake's dayofweek depends on the WEEK_START session parameter; pin it or use dayofweekiso.")}
+  }, "Partitioning by tag, weekday and hour makes each partition one row per week, so “8 preceding and 1 preceding” means the previous 8 weeks. Use local time for the slot, because demand follows the wall clock; dayofweekiso avoids depending on the WEEK_START session parameter. Order by the UTC hour_ts so the 25-hour day's repeated local hour stays in sequence.")}
   <div class="callout warn"><span class="label">Compare like with like</span>
   <p><code>dev_from_profile</code> above compares the last landed hour (T − 2 h) with the profile for the <em>current</em> slot. For a clean deviation, compare each value with the profile of its own slot: <code>last_avg − lag(profile_how_8w, 2)</code>. For the forecast, also add the profile at the <em>target</em> hour.</p></div>
   <div data-sim="profile"></div>
@@ -402,6 +406,7 @@ feat = feat.with_columns(
 import math
 feat = feat.join(holidays.select("date_local", "holiday_name"), on="date_local", how="left").with_columns(
     pl.col("holiday_name").is_not_null().alias("is_holiday"),
+    pl.col("hour_local").dt.ordinal_day().alias("doy"),
 ).with_columns(
     pl.when(pl.col("is_holiday") | (pl.col("dow") == 7)).then(pl.lit("sun_hol"))
       .when(pl.col("dow") == 6).then(pl.lit("sat"))
@@ -443,8 +448,10 @@ select
     sum(n_starts) over (partition by pump_id order by hour_ts
                         rows between 25 preceding and 2 preceding)          as starts_24h,
     -- run length of the current state, as of T - 2h
-    hour_ts - max(case when state_changed then hour_ts end) over (
-        partition by pump_id order by hour_ts rows between unbounded preceding and 2 preceding) as in_state_since
+    datediff('hour',
+        max(case when state_changed then hour_ts end) over (
+            partition by pump_id order by hour_ts rows between unbounded preceding and 2 preceding),
+        hour_ts)                                                            as hours_in_state
 from {{ ref('int_pump_hourly') }}`,
     polars: `
 pump = pump.sort("pump_id", "hour_ts").with_columns(
@@ -550,14 +557,14 @@ select
     exists (
         select 1 from {{ ref('stg_work_orders') }} w
         where w.asset_id = a.asset_id
-          and w.wo_type = 'corrective'
+          and w.wo_type = 'CORRECTIVE'
           and w.opened_at >  a.day_ts
           and w.opened_at <= dateadd(day, 7, a.day_ts)
     )                                       as y_fail_7d,
     -- censor: drop rows already inside an open failure
     not exists (
         select 1 from {{ ref('stg_work_orders') }} w
-        where w.asset_id = a.asset_id and w.wo_type = 'corrective'
+        where w.asset_id = a.asset_id and w.wo_type = 'CORRECTIVE'
           and w.opened_at <= a.day_ts and coalesce(w.closed_at, '9999-12-31') > a.day_ts
     )                                       as is_eligible
 from {{ ref('asset_day_spine') }} a`,
@@ -716,12 +723,12 @@ XFE.quiz("m3-s1", {
                     rows between 2 preceding and 2 following)  as flow_smooth,
     lag(flow, 26) over (partition by zone_id order by hour_ts)  as flow_lag_26,
     avg(flow) over (partition by zone_id order by hour_ts
-                    rows between 169 preceding and 2 preceding) as flow_roll_7d
+                    rows between 193 preceding and 26 preceding) as flow_roll_7d
 from {{ ref('int_zone_hourly_spine') }}`,
   opts: [
     { t: "flow_smooth: a centred window reads 2 future hours.", ok: true, why: "“2 following” uses data after the row. It cannot exist at prediction time." },
     { t: "flow_lag_26: lags must be multiples of 24.", why: "Any lag ≥ latency + horizon is fine. 26 is valid for horizon 24 with 2 h latency." },
-    { t: "flow_roll_7d: it should end at current row.", why: "Ending at current row would leak the two un-landed hours." },
+    { t: "flow_roll_7d: it should end at current row.", why: "Rows here are target hours, so every feature must end at least 26 rows back (24 h horizon + 2 h latency). This window ends at 26 preceding, which is correct; ending at the current row would leak." },
     { t: "The spine should not be used for window functions.", why: "The spine is what makes ROWS frames mean hours." },
   ],
   explain: "<p>Centred smoothing is a common leak because it often lives upstream in a “cleaning” model. Search staging and intermediate models for <code>following</code>.</p>",

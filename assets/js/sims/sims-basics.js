@@ -37,7 +37,7 @@
             if (v0 === v1) continue;
             const GR = G - GL, HR = H - HL;
             if (HL < p.minChild || HR < p.minChild) continue;
-            const gain = 0.5 * (GL * GL / (HL + p.lambda) + GR * GR / (HR + p.lambda) - G * G / (H + p.lambda)) - p.gamma;
+            const gain = (GL * GL / (HL + p.lambda) + GR * GR / (HR + p.lambda) - G * G / (H + p.lambda)) - p.gamma; // XGBoost convention: no 1/2
             const c = p.monotone ? p.monotone[f] : 0;
             if (c) {
               const wl = XFE.clamp(-GL / (HL + p.lambda), lo, hi), wr = XFE.clamp(-GR / (HR + p.lambda), lo, hi);
@@ -88,7 +88,7 @@
     const ctl = body.querySelector("#g-ctl");
     seg(ctl, { label: "Objective", value: "reg", options: [["reg", "reg:squarederror"], ["cls", "binary:logistic"]], onChange: (v) => { st.obj = v; st.pick = null; draw(); } });
     slider(ctl, { id: "g-lam", label: "lambda (L2 on leaf weights)", min: 0, max: 20, step: 0.5, value: 1, onInput: (v) => { st.lambda = v; draw(); } });
-    slider(ctl, { id: "g-gam", label: "gamma (min gain to split)", min: 0, max: 60, step: 1, value: 0, onInput: (v) => { st.gamma = v; draw(); } });
+    slider(ctl, { id: "g-gam", label: "gamma (min gain to split)", min: 0, max: 120, step: 1, value: 0, onInput: (v) => { st.gamma = v; draw(); } });
     slider(ctl, { id: "g-mcw", label: "min_child_weight (Σh per child)", min: 0, max: 6, step: 0.25, value: 1, onInput: (v) => { st.mcw = v; draw(); } });
     const wrap = body.querySelector("#g-chart");
     const tip = tooltip(wrap);
@@ -104,7 +104,7 @@
         let GL = 0, HL = 0;
         for (let i = 0; i <= k; i++) { GL += g[i]; HL += h[i]; }
         const GR = G - GL, HR = Hs - HL;
-        const raw = 0.5 * (GL * GL / (HL + st.lambda) + GR * GR / (HR + st.lambda) - G * G / (Hs + st.lambda));
+        const raw = GL * GL / (HL + st.lambda) + GR * GR / (HR + st.lambda) - G * G / (Hs + st.lambda); // as XGBoost reports it (no 1/2)
         const ok = HL >= st.mcw && HR >= st.mcw;
         cands.push({ k, thr: (xs[k] + xs[k + 1]) / 2, GL, HL, GR, HR, raw, gain: raw - st.gamma, ok, wl: -GL / (HL + st.lambda), wr: -GR / (HR + st.lambda) });
       }
@@ -157,7 +157,7 @@
           <div class="stat"><b>${fmt(sel.GL, 2)} / ${fmt(sel.HL, 2)}</b><span>G<sub>L</sub> / H<sub>L</sub></span></div>
           <div class="stat"><b>${fmt(sel.GR, 2)} / ${fmt(sel.HR, 2)}</b><span>G<sub>R</sub> / H<sub>R</sub></span></div>
           <div class="stat"><b>${fmt(sel.wl, 3)} | ${fmt(sel.wr, 3)}</b><span>leaf w* = −G/(H+λ)</span></div>
-          <div class="stat ${take ? "good" : "crit"}"><b>${fmt(sel.gain, 2)}</b><span>${take ? "gain − γ > 0: split" : sel.ok ? "gain − γ ≤ 0: pruned" : "blocked by min_child_weight"}</span></div>`;
+          <div class="stat ${take ? "good" : "crit"}"><b>${fmt(sel.gain, 2)}</b><span>${take ? "gain ≥ γ: split" : sel.ok ? "gain < γ: not split" : "blocked by min_child_weight"}</span></div>`;
       }
       body.querySelector("#g-note").innerHTML = cls
         ? `Logistic loss: g = p − y and h = p(1−p) = 0.25 at p = 0.5, so each row carries only 0.25 of hessian. With <code>min_child_weight</code> = 1 a child needs at least 4 rows. On rare-positive data, h shrinks further as p → 0, which is why the guide lowers <code>min_child_weight</code> for extreme imbalance. Click a bar to inspect that split; orange lines are the two leaf values (as probabilities).`
@@ -429,5 +429,78 @@
         <div class="stat ${Math.abs(bias) > 0.1 ? "crit" : Math.abs(bias) > 0.03 ? "warn" : "good"}"><b>${XFE.pct(bias, 1)}</b><span>bias of totals</span></div>`;
     }
     draw();
+  });
+
+  /* ================= Boosting round by round (plain-English page) ================= */
+  XFE.sim("rounds", function (el) {
+    const body = simShell(el, "Step through", "Boosting one tree at a time");
+    body.innerHTML = `<div class="sim-cols"><div class="chart-wrap" id="rd-chart"></div><div class="controls" id="rd-ctl"></div></div><div class="readout" id="rd-read"></div><div class="legend" id="rd-leg"></div><div class="callout key" id="rd-story" style="margin:0"></div>`;
+    // ten summer days: afternoon temperature vs that day's irrigation demand (ML/day)
+    const temp = [9, 12, 14, 17, 19, 22, 24, 27, 29, 32];
+    const demand = [21, 23, 22, 25, 27, 31, 33, 38, 41, 44];
+    const n = temp.length;
+    const st = { eta: 0.5, pred: [], history: [], trees: [] };
+    const ctl = body.querySelector("#rd-ctl");
+    const add = document.createElement("button"); add.className = "btn"; add.type = "button"; add.textContent = "Add one tree";
+    const add5 = document.createElement("button"); add5.className = "btn ghost"; add5.type = "button"; add5.textContent = "Add 5 trees";
+    const reset = document.createElement("button"); reset.className = "btn ghost"; reset.type = "button"; reset.textContent = "Start over";
+    const row = document.createElement("div"); row.style.cssText = "display:flex;gap:8px;flex-wrap:wrap"; row.append(add, add5, reset);
+    ctl.appendChild(row);
+    slider(ctl, { id: "rd-eta", label: "Learning rate (eta): how much of each correction to keep", min: 0.1, max: 1, step: 0.1, value: 0.5, onInput: (v) => { st.eta = v; start(); } });
+    const wrap = body.querySelector("#rd-chart");
+    const tip = tooltip(wrap);
+    const rmse = () => Math.sqrt(XFE.mean(demand.map((y, i) => (y - st.pred[i]) ** 2)));
+    function start() {
+      const base = XFE.mean(demand);
+      st.pred = demand.map(() => base); st.trees = []; st.history = [rmse()];
+      draw();
+    }
+    function step() {
+      const r = demand.map((y, i) => y - st.pred[i]); // what each day still needs
+      let best = null;
+      for (let k = 0; k < n - 1; k++) {
+        const L = r.slice(0, k + 1), R = r.slice(k + 1);
+        const mL = XFE.mean(L), mR = XFE.mean(R);
+        const sse = L.reduce((s, v) => s + (v - mL) ** 2, 0) + R.reduce((s, v) => s + (v - mR) ** 2, 0);
+        if (!best || sse < best.sse) best = { sse, thr: (temp[k] + temp[k + 1]) / 2, mL, mR, nL: L.length, nR: R.length };
+      }
+      st.pred = st.pred.map((p, i) => p + st.eta * (temp[i] < best.thr ? best.mL : best.mR));
+      st.trees.push(best); st.history.push(rmse());
+    }
+    add.addEventListener("click", () => { step(); draw(); });
+    add5.addEventListener("click", () => { for (let i = 0; i < 5; i++) step(); draw(); });
+    reset.addEventListener("click", start);
+    function draw() {
+      wrap.querySelectorAll("svg").forEach((s) => s.remove());
+      const Hh = 300; const s = svg(wrap, W, Hh, "Daily demand against temperature with the model's current prediction");
+      const x = scale(6, 35, M.l, W - M.r), yS = scale(15, 50, Hh - M.b, M.t);
+      axes(s, { x, y: yS, w: W, h: Hh, m: M, xt: [10, 15, 20, 25, 30, 35], xf: (v) => v + "°C", yt: [20, 30, 40, 50], xl: "afternoon temperature", yl: "irrigation demand (ML/day)" });
+      // prediction as a step line across temperature
+      const predAt = (t) => { let p = XFE.mean(demand); st.trees.forEach((tr) => { p += st.eta * (t < tr.thr ? tr.mL : tr.mR); }); return p; };
+      const pts = []; for (let k = 0; k <= 290; k++) { const t = 6 + (k / 290) * 29; pts.push([x(t), yS(predAt(t))]); }
+      S("path", { d: path(pts), style: "stroke:var(--s2);stroke-width:2.4;fill:none" }, s);
+      temp.forEach((t, i) => {
+        S("line", { x1: x(t), x2: x(t), y1: yS(demand[i]), y2: yS(st.pred[i]), style: "stroke:var(--crit);stroke-width:1.5;stroke-dasharray:3 2" }, s);
+        const c = S("circle", { cx: x(t), cy: yS(demand[i]), r: 6, style: "fill:var(--s1);stroke:var(--surface);stroke-width:2" }, s);
+        c.addEventListener("pointermove", (ev) => { const q = pt(s, ev); tip.show(q.px, q.py, `day ${i + 1}: ${t} °C<br>actual ${demand[i]} · predicted ${fmt(st.pred[i], 1)}<br>still off by ${fmt(demand[i] - st.pred[i], 1)}`); });
+        c.addEventListener("pointerleave", () => tip.hide());
+      });
+      const last = st.trees[st.trees.length - 1];
+      if (last) S("line", { x1: x(last.thr), x2: x(last.thr), y1: M.t, y2: Hh - M.b, style: "stroke:var(--accent);stroke-width:1.5;stroke-dasharray:5 4" }, s);
+      const start0 = st.history[0], now = st.history[st.history.length - 1];
+      body.querySelector("#rd-read").innerHTML = `
+        <div class="stat"><b>${st.trees.length}</b><span>trees so far</span></div>
+        <div class="stat"><b>${fmt(now, 2)}</b><span>typical miss (RMSE, ML/day)</span></div>
+        <div class="stat ${st.trees.length ? "good" : ""}"><b>${st.trees.length ? "−" + XFE.pct(1 - now / start0, 0) : "–"}</b><span>error removed vs. the first guess</span></div>`;
+      body.querySelector("#rd-leg").innerHTML = `<span><i class="dot" style="background:var(--s1)"></i>actual demand on each day</span><span><i style="background:var(--s2)"></i>model's prediction</span><span><i style="background:var(--crit)"></i>what is still wrong (the residual)</span>`;
+      const story = body.querySelector("#rd-story");
+      if (!last) {
+        story.innerHTML = `<span class="label">Round 0: the first guess</span><p>Before any trees, the model predicts the same number for every day: the average demand, ${fmt(XFE.mean(demand), 1)} ML/day. Hot days are under-predicted and cool days over-predicted. The red dashes show how far off each day is. Press <b>Add one tree</b>.</p>`;
+      } else {
+        const k = st.trees.length;
+        story.innerHTML = `<span class="label">Round ${k}: what tree ${k} did</span><p>Tree ${k} looked at what every day was still missing and asked one question: <b>“is the temperature below ${fmt(last.thr, 1)} °C?”</b> On average the ${last.nL} cooler days were ${last.mL < 0 ? "over" : "under"}-predicted by ${fmt(Math.abs(last.mL), 2)} and the ${last.nR} warmer days ${last.mR < 0 ? "over" : "under"}-predicted by ${fmt(Math.abs(last.mR), 2)}. The tree nudged each group by that amount times the learning rate (${st.eta}), so ${last.mL < 0 ? "down" : "up"} ${fmt(Math.abs(st.eta * last.mL), 2)} on the cool side and ${last.mR < 0 ? "down" : "up"} ${fmt(Math.abs(st.eta * last.mR), 2)} on the warm side.</p><p>${k < 4 ? "Keep adding trees. Each one fixes part of what is left." : now / start0 < 0.25 ? "Most of the error is gone. Later trees chase smaller and smaller leftovers, and on real data some of those leftovers are just noise. That is why early stopping and regularisation exist." : "Each new tree fixes part of what the earlier trees left behind."}</p>`;
+      }
+    }
+    start();
   });
 })();

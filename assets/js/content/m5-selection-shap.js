@@ -14,7 +14,7 @@ XFE.page({
   <div class="table-wrap"><table>
     <tr><th>Type</th><th>What it measures</th><th>Computed on</th><th>Main caveat</th></tr>
     <tr><td><b>weight</b></td><td>Number of times the feature is used to split</td><td>Training trees</td><td>Favours continuous and high-cardinality features, which offer many thresholds. Says nothing about usefulness.</td></tr>
-    <tr><td><b>gain</b></td><td>Average loss reduction per split on the feature</td><td>Training trees</td><td>The default for <code>get_score</code>. A feature used once with a big gain can outrank one used everywhere.</td></tr>
+    <tr><td><b>gain</b></td><td>Average loss reduction per split on the feature</td><td>Training trees</td><td>The default for the scikit-learn <code>feature_importances_</code> (<code>Booster.get_score</code> defaults to weight). A feature used once with a big gain can outrank one used everywhere.</td></tr>
     <tr><td><b>total_gain</b></td><td>Sum of loss reduction over all its splits</td><td>Training trees</td><td>Closer to “how much did the model lean on it”, but still training-set gain, so it rewards overfit splits on noise and IDs.</td></tr>
     <tr><td><b>cover / total_cover</b></td><td>Rows (sum of hessians) passing through its splits</td><td>Training trees</td><td>Supplementary. For logistic loss, rows near p = 0 or 1 carry tiny hessians, so cover under-counts them.</td></tr>
     <tr><td><b>permutation</b></td><td>Drop in validation score when the column is shuffled</td><td>Held-out data</td><td>Correlated features cover for each other, so each looks unimportant. Shuffling also creates impossible rows.</td></tr>
