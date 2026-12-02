@@ -105,7 +105,7 @@ XFE.page({
     <tbody>
       <tr><td><b>Residual</b></td><td>How far off the current prediction is for one row: actual minus predicted.</td></tr>
       <tr><td><b>Gradient (g)</b></td><td>For each row: which direction the prediction should move, and how strongly. For ordinary regression it is the residual with the sign flipped. Rows the model under-predicts have negative g.</td></tr>
-      <tr><td><b>Hessian (h)</b></td><td>For each row: how much weight its vote gets when a leaf decides its correction. For ordinary regression every row counts equally (h = 1). For yes/no predictions, rows the model is already sure about count much less.</td></tr>
+      <tr><td><b>Hessian (h)</b></td><td>For each row: how much weight its vote gets when a leaf decides its correction. For ordinary regression every row counts equally (h = 1). For yes/no predictions, rows the model is already sure about count much less. <a href="#m0-gradhess">Full explanation with worked examples.</a></td></tr>
       <tr><td><b>G and H</b></td><td>The totals of g and h for all rows in a leaf. A leaf's correction is roughly “−G divided by H”: the average push its rows are asking for.</td></tr>
       <tr><td><b>Leaf weight (w)</b></td><td>The correction a leaf adds to every row that lands in it.</td></tr>
       <tr><td><b>Gain</b></td><td>How much a split shrinks the mistakes compared with not splitting. Bigger is better.</td></tr>
@@ -138,7 +138,239 @@ XFE.page({
       <tr><td>Splits are chosen by what helps on the training rows</td><td>A column that secretly contains the answer (leakage) looks brilliant and fails in production.</td><td>Module 4</td></tr>
       <tr><td>More columns means more chances to find lucky splits</td><td>Fewer, better features usually beat hundreds of weak ones.</td><td>Module 5</td></tr>
     </tbody></table></div>
-  <p>The next page gives the exact formulas behind each idea here, with “In plain English” notes beside them. You can read it now, or skip to <a href="#m1-order">Module 1</a> and come back when you want the detail.</p>
+  <p>The next page, <a href="#m0-gradhess">Gradients and Hessians in depth</a>, works through the two numbers XGBoost computes for every row, by hand and with a simulator. The page after that gives the exact formulas for leaves and splits. You can read them now, or skip to <a href="#m1-order">Module 1</a> and come back when you want the detail.</p>
+  `,
+});
+
+/* ---------------- page 0b: gradients and Hessians in depth ---------------- */
+XFE.quiz("m0-q-gh-vote", {
+  q: "Two failure rows (y = 1) land in the same leaf under binary:logistic. Row A has p = 0.5. Row B has p = 0.02. With λ = 0, what does the leaf do?",
+  opts: [
+    { t: "B asks for a much bigger step (about +50 log-odds vs +2 for A), but its vote is weighted by h ≈ 0.02 vs 0.25, so the leaf lands near +5.5, much closer to A's request.", ok: true, why: "G = −0.5 − 0.98 = −1.48 and H = 0.25 + 0.0196 = 0.27, so w = 1.48 / 0.27 ≈ 5.5. That is the h-weighted average of +2 and +50." },
+    { t: "Both rows count equally, so the leaf is the plain average of their steps, about +25.", why: "That would be true with h = 1 for everyone (squared error). Under logistic loss each row's step is weighted by its h." },
+    { t: "B dominates because its gradient is twice as large.", why: "B's gradient is larger, but its h is about 13 times smaller, and the leaf divides by the summed h." },
+    { t: "B is ignored because its Hessian is below min_child_weight.", why: "min_child_weight applies to the summed H of a whole child, not to single rows. B still contributes to G and H." },
+  ],
+  explain: "<p>Read −G/H as a weighted vote. Each row asks for its own step −g/h, and its weight is h. Rows the model is unsure about (p near 0.5) carry the most weight. Confident rows carry little, even when they are confidently wrong.</p>",
+});
+XFE.quiz("m0-q-gh-why", {
+  q: "Classic gradient boosting fits each tree to the gradients alone, then runs a line search to decide how far to step. Why does XGBoost not need that line search?",
+  opts: [
+    { t: "The Hessian gives the curvature, so the quadratic approximation has a known minimum. −G/(H + λ) is both the direction and the step length.", ok: true, why: "The gradient says which way. The curvature says how far before the slope runs out. Together they give the step in closed form." },
+    { t: "XGBoost always uses a fixed step of 1 and relies on eta.", why: "eta scales the step, but the step itself is −G/(H + λ), which differs per leaf." },
+    { t: "The Hessian is always 1, so the gradient is the step.", why: "That is only true for squared error." },
+    { t: "Trees are deep enough that step size does not matter.", why: "Depth decides how rows are grouped, not how far each group moves." },
+  ],
+  explain: "<p>For squared error both methods give the same answer because the loss is already a parabola. For logistic, Poisson or Tweedie loss, the second-order step is per leaf and adapts to how curved the loss is for the rows in that leaf.</p>",
+});
+XFE.quiz("m0-s-gh-weight", {
+  scenario: true,
+  q: "You give one class of rows (main breaks on critical trunk mains) sample_weight = 3 in a reg:squarederror model. What changes inside XGBoost for those rows?",
+  opts: [
+    { t: "Their g and h are both multiplied by 3. Each row still asks for the same step (−3g / 3h = −g/h), but its vote in every leaf counts three times, and it counts as 3 toward min_child_weight.", ok: true, why: "Weights scale both statistics. The ratio is unchanged; the influence is not." },
+    { t: "Their target is multiplied by 3.", why: "Weights never touch the label." },
+    { t: "Only their gradient is multiplied by 3, so they ask for steps three times larger.", why: "XGBoost scales both g and h. The row's own requested step stays the same." },
+    { t: "They are duplicated three times in the histogram, which changes the bin edges only.", why: "The effect is on G and H. With hist, the sketch also uses weights, but that is a side effect." },
+  ],
+  explain: "<p>A sample weight is exactly “this row's g and h count w times”. So for squared error, weight 3 behaves like three copies of the row. <code>scale_pos_weight</code> does the same for every positive row in a binary model.</p>",
+});
+
+XFE.page({
+  id: "m0-gradhess",
+  module: "m0",
+  title: "Gradients and Hessians, in depth",
+  nav: "Gradients and Hessians in depth",
+  summary: "What the two numbers XGBoost computes for every row actually mean, worked by hand: the gradient is the slope of the loss, the Hessian is how fast that slope changes, and together they set each leaf's value and each row's weight.",
+  keywords: "gradient hessian second derivative curvature slope newton step newton raphson taylor expansion bowl parabola p(1-p) weight vote cover min_child_weight max_delta_step sample_weight scale_pos_weight custom objective grad hess output_margin",
+  html: `
+  <h2>The problem these two numbers solve</h2>
+  <p>A tree can only do one thing: put rows into leaves and give each leaf a number. To build one, XGBoost needs to know, for every row, <b>which way</b> its prediction should move and <b>how far</b>. For squared error that is easy: move by the residual. But XGBoost supports log-loss, Poisson, Tweedie, quantile and your own custom losses. It needs one recipe that works for all of them.</p>
+  <p>The recipe is: for each row, look at how the loss behaves right around the current prediction, and summarise that with two numbers.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>Maths</th><th>What it tells you</th><th>Everyday picture</th></tr></thead>
+    <tbody>
+      <tr><td><b>Gradient g</b></td><td>first derivative ∂L/∂ŷ</td><td>The slope of the loss at the current prediction. Its sign says which way is downhill; its size says how steep.</td><td>Which way the road tilts, and how much.</td></tr>
+      <tr><td><b>Hessian h</b></td><td>second derivative ∂²L/∂ŷ²</td><td>How fast the slope changes as the prediction moves. Large h: a tight bowl, the bottom is close. Small h: a wide, flat bowl, the bottom is far away (or the row barely cares).</td><td>How sharply the road curves back up out of the dip.</td></tr>
+    </tbody></table></div>
+  <p>“Hessian” is just the name for the second derivative. (For a function of many variables it is a matrix; XGBoost only ever needs the diagonal entry for each row, so here it is one number per row.)</p>
+
+  <div class="callout plain"><span class="label">In plain English</span><p>Imagine standing on a hillside in fog, trying to reach the bottom of a valley. The <b>gradient</b> is what your feet feel: which way the ground slopes and how steeply. But slope alone does not tell you how far to walk. The <b>Hessian</b> tells you how quickly the slope flattens out as you walk. If it flattens fast, the bottom is just ahead: take a short step. If it hardly changes, the bottom is far off: take a long one.</p></div>
+
+  <h2>The gradient, by hand</h2>
+  <p>Take squared error. XGBoost defines it with a ½ so the derivatives come out clean:</p>
+  <div class="formula">L(ŷ) = ½ (ŷ − y)²&nbsp;&nbsp;&nbsp;⇒&nbsp;&nbsp;&nbsp;g = ŷ − y&nbsp;&nbsp;&nbsp;h = 1</div>
+  <p>A day used y = 34 ML and the model currently predicts ŷ = 30.</p>
+  <ul>
+    <li>g = 30 − 34 = <b>−4</b>. Negative slope: the loss goes <em>down</em> if the prediction goes <em>up</em>. The size, 4, says the loss is falling fairly steeply here.</li>
+    <li>If instead ŷ = 33.5, g = −0.5: still pointing up, but the ground is nearly flat. We are close.</li>
+    <li>If ŷ = 37, g = +3: positive slope, so the prediction should move down.</li>
+  </ul>
+  <p>So the gradient is a signed “how wrong, and in which direction”. Note the sign convention: <b>g is negative when the model is under-predicting</b>. The correction is always in the direction of −g.</p>
+
+  <h2>The Hessian, by hand: the slope of the slope</h2>
+  <p>The easiest way to understand h is to compute it the slow way: move the prediction a little and see how much g changes.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>objective</th><th>prediction</th><th>g there</th><th>nudge prediction by</th><th>g after nudge</th><th>change in g ÷ nudge</th><th>so h ≈</th></tr></thead>
+    <tbody>
+      <tr><td>squared error, y = 34</td><td>ŷ = 30</td><td>−4</td><td>+1</td><td>−3</td><td>1 ÷ 1</td><td><b>1</b></td></tr>
+      <tr><td>squared error, y = 34</td><td>ŷ = 10</td><td>−24</td><td>+1</td><td>−23</td><td>1 ÷ 1</td><td><b>1</b></td></tr>
+      <tr><td>logistic, y = 1</td><td>m = 0 (p = 0.50)</td><td>−0.500</td><td>+0.1</td><td>−0.475</td><td>0.025 ÷ 0.1</td><td><b>0.25</b></td></tr>
+      <tr><td>logistic, y = 1</td><td>m = −4 (p = 0.018)</td><td>−0.982</td><td>+0.1</td><td>−0.980</td><td>0.0019 ÷ 0.1</td><td><b>0.018</b></td></tr>
+      <tr><td>Poisson, y = 3</td><td>m = 0 (μ = 1)</td><td>−2.00</td><td>+0.1</td><td>−1.89</td><td>0.105 ÷ 0.1</td><td><b>≈ 1</b> (= μ)</td></tr>
+    </tbody></table></div>
+  <p>Read the rows:</p>
+  <ul>
+    <li><b>Squared error:</b> every unit you move the prediction removes exactly one unit of gradient, wherever you are. The bowl has the same shape everywhere, so h = 1 for every row, always.</li>
+    <li><b>Logistic at p = 0.5:</b> the gradient responds quickly to moving the margin. The loss curve bends sharply here: the model is unsure, and a small push changes the probability a lot.</li>
+    <li><b>Logistic at p = 0.018 with y = 1:</b> the model is confidently wrong. The gradient is large (−0.98) but barely changes when you nudge the margin: the loss is almost a straight line here. h is tiny. The bowl is extremely wide, so the bottom is very far away.</li>
+  </ul>
+  <p>Logistic h = p(1 − p) has a second meaning worth remembering: it is the <b>variance of a yes/no outcome</b> with probability p. It is largest at p = 0.5 (most uncertain) and goes to zero as p approaches 0 or 1 (certain). So for classification, h measures <b>how uncertain the model still is about that row</b>.</p>
+
+  <div class="callout plain"><span class="label">In plain English</span><p>g says “how wrong, and which way”. h says “how much will the error respond if I move this prediction”. For amounts (squared error) every row responds the same, so h = 1. For yes/no predictions, rows near 50/50 respond a lot (high h), and rows the model is already sure about respond very little (low h).</p></div>
+
+  <h2>Putting them together: the bowl and the step</h2>
+  <p>With g and h, XGBoost replaces the real loss curve near the current prediction with a parabola, a bowl:</p>
+  <div class="formula">L(ŷ + w) ≈ L(ŷ) + g·w + ½ h·w²&nbsp;&nbsp;&nbsp;<span class="lbl">a second-order Taylor approximation; w is the correction</span></div>
+  <p>The tangent line L(ŷ) + g·w uses only the slope. It says “go downhill” but never says when to stop: a straight line has no bottom. Adding the ½ h·w² term bends the line into a bowl, and a bowl has a bottom. Setting its derivative to zero, g + h·w = 0, gives</p>
+  <div class="formula">w* = − <span class="frac"><span>g</span><span>h</span></span>&nbsp;&nbsp;&nbsp;<span class="lbl">this is Newton's method: step = slope ÷ curvature</span></div>
+  <p>That is the whole reason the Hessian exists in XGBoost: <b>it turns a direction into a distance</b>. Steep slope and gentle curvature mean a long step. Gentle slope and sharp curvature mean a short one. Regularisation adds λ to the curvature, making the bowl wider than the real loss, so every step is a bit shorter: w* = −g/(h + λ).</p>
+  <p>Try it. The blue curve is one row's true loss; the orange dashed bowl is what XGBoost builds from g and h at the black dot; the arrow is the step to the bowl's bottom. Press <b>Take the step</b> a few times to watch Newton's method converge.</p>
+  <div data-sim="curvature"></div>
+  <p>Things to try:</p>
+  <ul>
+    <li><b>Squared error:</b> the bowl matches the curve exactly. One step lands on the answer from anywhere. That is why “fit the residual” and “fit −g/h” are the same thing for regression.</li>
+    <li><b>Logistic, y = 1, prediction near −5:</b> the model is confidently wrong. h is tiny, the bowl is very wide, and the step runs off the chart. Now raise λ to 1: the step shrinks to something sane. This is why λ, <code>max_delta_step</code> and the learning rate matter so much for rare-event models.</li>
+    <li><b>Logistic, y = 0, prediction near −5:</b> confidently right. g ≈ 0 and h ≈ 0: this row barely has an opinion.</li>
+    <li><b>Poisson:</b> slide the prediction right. h = μ grows, the bowl narrows, and steps on the log scale get shorter. Big counts are already well pinned down.</li>
+  </ul>
+
+  <h2>Four logistic rows, worked through</h2>
+  <p>A pump-failure model, <code>binary:logistic</code>. Here are four rows and the numbers XGBoost computes for the next tree. m is the margin (log-odds), p = σ(m).</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>row</th><th>y</th><th>m</th><th>p</th><th>g = p − y</th><th>h = p(1 − p)</th><th>own step −g/h</th><th>reading</th></tr></thead>
+    <tbody>
+      <tr><td>A</td><td>1</td><td>0</td><td>0.500</td><td>−0.500</td><td>0.250</td><td>+2.0</td><td>Unsure and wrong-ish. Wants a moderate push up.</td></tr>
+      <tr><td>B</td><td>0</td><td>0</td><td>0.500</td><td>+0.500</td><td>0.250</td><td>−2.0</td><td>Unsure. Wants a moderate push down.</td></tr>
+      <tr><td>C</td><td>1</td><td>−3</td><td>0.047</td><td>−0.953</td><td>0.045</td><td>+21.1</td><td>Confidently wrong. Wants a huge push up.</td></tr>
+      <tr><td>D</td><td>0</td><td>−3</td><td>0.047</td><td>+0.047</td><td>0.045</td><td>−1.0</td><td>Confidently right. Barely cares.</td></tr>
+    </tbody></table></div>
+  <p>Notice that g alone cannot rank how much a row matters. C has the largest |g|, but its h is a fifth of A's. And D's g is tiny not because D is unimportant in general, but because the model already has it right.</p>
+
+  <h2>From rows to a leaf: the Hessian is each row's vote</h2>
+  <p>Suppose all four rows land in the same leaf. A leaf gives one correction to all of them, so XGBoost adds up their bowls and finds the bottom of the sum:</p>
+  <div class="formula">w* = − <span class="frac"><span>Σ g<sub>i</sub></span><span>Σ h<sub>i</sub> + λ</span></span> = − <span class="frac"><span>G</span><span>H + λ</span></span></div>
+  <p>Here G = −0.500 + 0.500 − 0.953 + 0.047 = <b>−0.905</b> and H = 0.250 + 0.250 + 0.045 + 0.045 = <b>0.590</b>.</p>
+  <ul>
+    <li>With λ = 0: w* = 0.905 / 0.590 = <b>+1.53</b> log-odds.</li>
+    <li>With λ = 1 (the default): w* = 0.905 / 1.590 = <b>+0.57</b>. λ = 1 is larger than the leaf's whole H, so it more than halves the step.</li>
+  </ul>
+  <p>Now the key identity. Because g<sub>i</sub> = h<sub>i</sub> × (g<sub>i</sub>/h<sub>i</sub>), the leaf value with λ = 0 can be rewritten as</p>
+  <div class="formula">−G / H = Σ h<sub>i</sub> · (−g<sub>i</sub>/h<sub>i</sub>) ÷ Σ h<sub>i</sub>&nbsp;&nbsp;&nbsp;<span class="lbl">an h-weighted average of each row's own step</span></div>
+  <p>Check it: (0.25 × 2.0 + 0.25 × −2.0 + 0.045 × 21.1 + 0.045 × −1.0) ÷ 0.59 = 0.905 ÷ 0.59 = 1.53. ✓</p>
+  <div class="callout key"><span class="label">The one-sentence answer</span>
+  <p><b>Each row asks for its own step, −g/h. The Hessian is how much that request counts when a leaf averages them.</b> C asked for +21, but with a weight of 0.045 it only pulled the leaf from 0 up to 1.5. Under squared error every h = 1, so the leaf is a plain average of residuals. Under any other loss, the Hessian decides whose voice is loudest.</p></div>
+  <p>One more thing about this leaf: its H is 0.59. With the default <code>min_child_weight</code> = 1, <b>XGBoost would refuse to create it</b>. Four rows are not enough “Hessian mass” under logistic loss. That is the same mechanism as the rare-event quiz on the next page: confident rows bring so little h that you may need hundreds of them to fill a leaf.</p>
+  <div data-quiz="m0-q-gh-vote"></div>
+
+  <h2>Everywhere else the Hessian shows up</h2>
+  <p>Once you see h as “how much this row counts”, many XGBoost settings make more sense.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Where</th><th>What it does with h</th><th>Practical consequence</th></tr></thead>
+    <tbody>
+      <tr><td><code>min_child_weight</code></td><td>Each child must have Σh ≥ the setting.</td><td>For squared error, a minimum row count. For logistic, a minimum amount of <em>uncertainty</em>: confident rows barely count. For Poisson, roughly a minimum expected count.</td></tr>
+      <tr><td>Split gain</td><td>Each side scores G²/(H + λ).</td><td>A group of rows that agree on direction (large |G|) scores highest when H is small relative to G, i.e. when the rows are both wrong and responsive.</td></tr>
+      <tr><td><code>cover</code> importance, tree dumps</td><td>Cover is the Σh of rows reaching a split.</td><td>Under logistic loss, “cover” is not a row count. A split with high cover is one that many <em>uncertain</em> rows pass through.</td></tr>
+      <tr><td><code>sample_weight</code>, <code>scale_pos_weight</code></td><td>Multiply both g and h by the weight.</td><td>The row's own step −g/h is unchanged, but its vote and its contribution to <code>min_child_weight</code> scale up.</td></tr>
+      <tr><td><code>max_delta_step</code></td><td>Caps |w| per leaf.</td><td>Exists for the case above: when H is tiny, −G/H explodes. Values of 1 to 10 help very imbalanced logistic models.</td></tr>
+      <tr><td><code>tree_method="approx"</code></td><td>Builds quantile bins with rows weighted by h.</td><td>Puts more candidate thresholds where the model is still uncertain.</td></tr>
+    </tbody></table></div>
+
+  <h2>What H means for each objective</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>objective</th><th>h per row</th><th>H in a leaf is roughly…</th><th>so <code>min_child_weight</code> = 5 means…</th></tr></thead>
+    <tbody>
+      <tr><td><code>reg:squarederror</code></td><td>1</td><td>the number of rows</td><td>at least 5 rows per leaf</td></tr>
+      <tr><td><code>binary:logistic</code></td><td>p(1 − p), at most 0.25</td><td>the summed uncertainty of the rows</td><td>at least 20 rows at p = 0.5, or about 500 rows at p = 0.01</td></tr>
+      <tr><td><code>count:poisson</code></td><td>μ (× e<sup>0.7</sup> by default)</td><td>the expected count in the leaf</td><td>enough rows to expect a few events</td></tr>
+      <tr><td><code>reg:gamma</code></td><td>y/μ</td><td>near the row count once μ fits y well</td><td>about 5 well-fitted rows</td></tr>
+      <tr><td><code>reg:pseudohubererror</code></td><td>(1 + (r/δ)²)<sup>−3/2</sup></td><td>the count of rows with small residuals</td><td>outlier rows add almost nothing</td></tr>
+    </tbody></table></div>
+
+  <h2>Why second order beats gradient only</h2>
+  <p>Friedman's original gradient boosting chooses each tree's splits by fitting −g alone, as if every row had h = 1, and then runs a separate line search (or one Newton step per leaf) to decide how far each leaf should move. XGBoost uses g and h from the start, which gives three advantages:</p>
+  <ul>
+    <li><b>The step length comes for free.</b> −G/(H + λ) is already the distance to the bottom of the bowl. No separate search.</li>
+    <li><b>The split score and the leaf value come from the same formula.</b> Gain is computed from the very bowls the leaves will minimise, so the split that looks best is the split whose leaves really reduce the approximated loss the most.</li>
+    <li><b>Rows are automatically weighted by how responsive they are.</b> Confident rows stop dominating once they are right, without any special handling.</li>
+  </ul>
+  <p>For squared error the two methods coincide, because the loss is already a perfect parabola. The difference shows up for logistic, Poisson, Tweedie and custom losses.</p>
+  <div data-quiz="m0-q-gh-why"></div>
+
+  <h2>When the Hessian misbehaves</h2>
+  <ul>
+    <li><b>Tiny h:</b> confidently wrong logistic rows, Poisson rows with μ near zero, pseudo-Huber rows with huge residuals. Their own step −g/h is enormous. Inside a leaf they are outvoted, but a leaf made mostly of such rows can produce a huge weight. Guards: λ, <code>min_child_weight</code>, <code>max_delta_step</code>, a small <code>eta</code>.</li>
+    <li><b>Zero h:</b> absolute error has a slope of ±1 and no curvature at all (its true Hessian is zero almost everywhere). For <code>reg:absoluteerror</code> and <code>reg:quantileerror</code>, XGBoost grows the tree with a stand-in Hessian and then resets each leaf's value from the residuals of its rows (the median or the quantile). The second-order trick is partly bypassed.</li>
+    <li><b>Negative h:</b> a non-convex custom loss can have negative curvature, which turns the bowl upside down and makes −g/h step <em>uphill</em>. In a custom objective, keep h positive: clip it to a small floor such as 1e-6.</li>
+  </ul>
+
+  <h2>See g and h in your own model</h2>
+  <p>XGBoost never looks at your loss function directly. Each round it only receives two arrays, g and h. You can compute them yourself from the margin to see which rows are driving the next tree, and you can supply them yourself as a custom objective.</p>
+  ${XFE.code({
+    polars: `
+import numpy as np
+import polars as pl
+import xgboost as xgb
+
+# df: one row per pump-hour, feature columns plus a 0/1 target "failed"
+X = df.select(feature_cols).to_numpy()
+y = df["failed"].to_numpy()
+dtrain = xgb.DMatrix(X, label=y, feature_names=feature_cols)
+
+bst = xgb.train({"objective": "binary:logistic", "eta": 0.1, "max_depth": 4},
+                dtrain, num_boost_round=200)
+
+# The margin is the raw tree sum (log-odds) before the sigmoid.
+# iteration_range=(0, k) shows what tree k+1 was built from.
+margin = bst.predict(dtrain, output_margin=True, iteration_range=(0, 50))
+
+gh = (
+    df.with_columns(m=pl.Series(margin))
+    .with_columns(p=1 / (1 + (-pl.col("m")).exp()))
+    .with_columns(
+        g=pl.col("p") - pl.col("failed"),          # slope
+        h=pl.col("p") * (1 - pl.col("p")),         # curvature = this row's vote
+    )
+    .with_columns(own_step=-pl.col("g") / pl.col("h"))
+)
+
+# Who carries the weight in the next tree?
+print(
+    gh.group_by("failed").agg(
+        rows=pl.len(),
+        mean_p=pl.col("p").mean(),
+        G=pl.col("g").sum(),
+        H=pl.col("h").sum(),   # compare with min_child_weight
+    )
+)
+
+# The same loss, written as a custom objective: XGBoost only needs g and h.
+def logistic_obj(predt: np.ndarray, dtrain: xgb.DMatrix):
+    y = dtrain.get_label()
+    p = 1.0 / (1.0 + np.exp(-predt))       # predt is the margin
+    grad = p - y
+    hess = np.maximum(p * (1.0 - p), 1e-6)  # keep h > 0
+    return grad, hess
+
+# base_score=0.0 starts every row at margin 0 (p = 0.5).
+# predict() on this booster returns margins: apply the sigmoid yourself.
+bst_custom = xgb.train({"eta": 0.1, "max_depth": 4, "base_score": 0.0},
+                       dtrain, num_boost_round=200, obj=logistic_obj)
+`,
+  }, "Computing g and h from the margin, and supplying them as a custom objective.")}
+  <p>Typical finding on an imbalanced failure dataset: the thousands of confident “no failure” rows have a combined H smaller than a few dozen uncertain rows. That is the Hessian telling you where the model is still learning.</p>
+  <div data-quiz="m0-s-gh-weight"></div>
+
+  <div class="callout plain"><span class="label">Summary</span><p><b>g</b> is the slope of the loss: which way to move the prediction and how urgently. <b>h</b> is the curvature: how quickly the slope runs out, which sets how far to move. One row's ideal step is −g/h. A leaf takes a weighted average of those steps, and the weights are the h values, plus λ as a brake. Everything on the next page is built from these sums: G, H, −G/(H + λ) and the gain.</p></div>
   `,
 });
 
@@ -161,6 +393,8 @@ XFE.page({
   <h2>The second-order objective</h2>
   <p>XGBoost approximates the loss around the current prediction with a second-order Taylor expansion. For every row it computes a gradient g<sub>i</sub> and a Hessian h<sub>i</sub> of the loss with respect to the current margin. A tree with T leaves and leaf weights w<sub>j</sub> then has the objective</p>
   <div class="formula">Obj ≈ Σ<sub>j</sub> [ G<sub>j</sub> w<sub>j</sub> + ½ (H<sub>j</sub> + λ) w<sub>j</sub>² ] + γ·T + α·Σ|w<sub>j</sub>|<br><span class="lbl">G<sub>j</sub> = Σ g<sub>i</sub> and H<sub>j</sub> = Σ h<sub>i</sub> over the rows in leaf j</span></div>
+
+  <p class="sim-note">Unsure what a Hessian is, or why it matters? <a href="#m0-gradhess">Gradients and Hessians in depth</a> works through it by hand, with a simulator.</p>
 
   <div class="callout plain"><span class="label">In plain English</span><p>For every row, XGBoost works out two numbers. <b>g</b> says which way the prediction should move and how hard (for plain regression, it is just the error with the sign flipped). <b>h</b> says how much that row's opinion should count. Adding these up per leaf gives <b>G</b> and <b>H</b>. The formula is a scorecard: it rewards leaves whose rows agree on a direction, and charges a fee (γ) for every extra leaf.</p></div>
   <p>Each leaf is a one-dimensional quadratic in w<sub>j</sub>, so the best value has a closed form.</p>

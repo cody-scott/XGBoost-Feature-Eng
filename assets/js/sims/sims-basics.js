@@ -503,4 +503,118 @@
     }
     start();
   });
+
+  /* ================= One row's loss: gradient, Hessian, Newton step (Module 0) ================= */
+  XFE.sim("curvature", function (el) {
+    const body = simShell(el, "Simulator", "One row's loss: slope (gradient), curvature (Hessian) and the step they imply");
+    body.innerHTML = `<div class="sim-cols"><div class="chart-wrap" id="cv-chart"></div><div class="controls" id="cv-ctl"></div></div><div class="readout" id="cv-read"></div><div class="legend" id="cv-leg"></div><p class="sim-note" id="cv-note"></p>`;
+    const sig = (z) => 1 / (1 + Math.exp(-z));
+    const OBJ = {
+      reg: {
+        lo: 20, hi: 48, m0: 26, xl: "prediction ŷ (ML/day)", y: 34,
+        L: (m, y) => 0.5 * (m - y) ** 2, g: (m, y) => m - y, h: () => 1,
+        show: (m) => fmt(m, 2), unit: "prediction (ML/day) before → after",
+      },
+      cls: {
+        lo: -6, hi: 6, m0: -3, xl: "margin m (log-odds of failure)", y: 1,
+        L: (m, y) => (y ? Math.log1p(Math.exp(-m)) : Math.log1p(Math.exp(m))), g: (m, y) => sig(m) - y, h: (m) => sig(m) * (1 - sig(m)),
+        show: (m) => fmt(sig(m), 3), unit: "probability p before → after",
+      },
+      poi: {
+        lo: -1.5, hi: 3, m0: 0, xl: "margin m = log(μ), μ = expected breaks per month", y: 3,
+        L: (m, y) => Math.exp(m) - y * m, g: (m, y) => Math.exp(m) - y, h: (m) => Math.exp(m),
+        show: (m) => fmt(Math.exp(m), 2), unit: "expected count μ before → after",
+      },
+    };
+    const st = { obj: "reg", y: 34, m: 26, lambda: 0 };
+    const ctl = body.querySelector("#cv-ctl");
+    const wrap = body.querySelector("#cv-chart");
+    let mSlider = null;
+    function buildControls() {
+      ctl.innerHTML = "";
+      const o = OBJ[st.obj];
+      seg(ctl, { label: "Objective", value: st.obj, options: [["reg", "squared error"], ["cls", "logistic"], ["poi", "Poisson"]], onChange: (v) => { st.obj = v; st.y = OBJ[v].y; st.m = OBJ[v].m0; buildControls(); draw(); } });
+      if (st.obj === "cls") seg(ctl, { label: "Actual label y", value: String(st.y), options: [["1", "y = 1 (failed)"], ["0", "y = 0 (ran fine)"]], onChange: (v) => { st.y = +v; draw(); } });
+      const stepSize = (o.hi - o.lo) / 200;
+      mSlider = slider(ctl, { id: "cv-m", label: "Current prediction (where the model is now)", min: o.lo, max: o.hi, step: stepSize, value: st.m, fmt: (v) => fmt(v, 2), onInput: (v) => { st.m = v; draw(); } });
+      slider(ctl, { id: "cv-lam", label: "lambda (adds to h, widens the bowl)", min: 0, max: 5, step: 0.1, value: st.lambda, onInput: (v) => { st.lambda = v; draw(); } });
+      const row = document.createElement("div"); row.style.cssText = "display:flex;gap:8px;flex-wrap:wrap";
+      const go = document.createElement("button"); go.className = "btn"; go.type = "button"; go.textContent = "Take the step";
+      const rs = document.createElement("button"); rs.className = "btn ghost"; rs.type = "button"; rs.textContent = "Reset";
+      go.addEventListener("click", () => {
+        const g = o.g(st.m, st.y), h = o.h(st.m, st.y);
+        st.m = XFE.clamp(st.m - g / (h + st.lambda), o.lo, o.hi); mSlider.set(+st.m.toFixed(4)); draw();
+      });
+      rs.addEventListener("click", () => { st.m = o.m0; mSlider.set(st.m); draw(); });
+      row.append(go, rs); ctl.appendChild(row);
+    }
+    function draw() {
+      const o = OBJ[st.obj], y = st.y, m0 = st.m;
+      const L0 = o.L(m0, y), g = o.g(m0, y), h = o.h(m0, y), hl = h + st.lambda;
+      const step = -g / hl, target = m0 + step;
+      const N = 240, xs = [];
+      for (let k = 0; k <= N; k++) xs.push(o.lo + (k / N) * (o.hi - o.lo));
+      const curve = xs.map((m) => o.L(m, y));
+      const cMin = Math.min(...curve), cMax = Math.max(...curve);
+      const pad = (cMax - cMin) * 0.08;
+      const yLo = cMin - pad, yHi = cMax + pad;
+      wrap.querySelectorAll("svg").forEach((s) => s.remove());
+      const s = svg(wrap, W, H, "Loss for one row against the prediction, with its tangent line and second-order approximation");
+      const x = scale(o.lo, o.hi, M.l, W - M.r), yS = scale(yLo, yHi, H - M.b, M.t);
+      axes(s, { x, y: yS, w: W, h: H, m: M, xt: ticks(o.lo, o.hi, 6), yt: ticks(Math.max(0, yLo), yHi, 4), yf: (v) => +v.toFixed(2), xl: o.xl, yl: "loss for this row" });
+      const defs = S("defs", null, s);
+      const cp = S("clipPath", { id: "cv-clip" }, defs);
+      S("rect", { x: M.l, y: M.t, width: W - M.l - M.r, height: H - M.t - M.b }, cp);
+      const g2 = S("g", { "clip-path": "url(#cv-clip)" }, s);
+      // true loss
+      S("path", { d: path(xs.map((m, i) => [x(m), yS(curve[i])])), style: "stroke:var(--s1);stroke-width:2.6;fill:none" }, g2);
+      // second-order approximation (what XGBoost minimises), including lambda
+      const q = (m) => L0 + g * (m - m0) + 0.5 * hl * (m - m0) ** 2;
+      S("path", { d: path(xs.map((m) => [x(m), yS(XFE.clamp(q(m), yLo - 10 * (yHi - yLo), yHi + 10 * (yHi - yLo)))])), style: "stroke:var(--s2);stroke-width:2.2;stroke-dasharray:6 4;fill:none" }, g2);
+      // tangent line (gradient only)
+      const tl = (m) => L0 + g * (m - m0);
+      S("path", { d: path([[x(o.lo), yS(tl(o.lo))], [x(o.hi), yS(tl(o.hi))]]), style: "stroke:var(--s3);stroke-width:1.6;fill:none" }, g2);
+      // step arrow along the bottom
+      const yArrow = H - M.b - 10;
+      const tx = XFE.clamp(target, o.lo, o.hi);
+      S("line", { x1: x(m0), x2: x(tx), y1: yArrow, y2: yArrow, style: "stroke:var(--accent);stroke-width:2.4" }, g2);
+      const dir = target >= m0 ? 1 : -1;
+      if (Math.abs(x(tx) - x(m0)) > 8) S("path", { d: `M${x(tx)},${yArrow} l${-8 * dir},-5 l0,10 z`, style: "fill:var(--accent)" }, g2);
+      // markers
+      S("line", { x1: x(m0), x2: x(m0), y1: M.t, y2: H - M.b, style: "stroke:var(--faint);stroke-dasharray:2 3" }, g2);
+      if (target >= o.lo && target <= o.hi) {
+        S("line", { x1: x(target), x2: x(target), y1: M.t, y2: H - M.b, style: "stroke:var(--accent);stroke-dasharray:4 3" }, g2);
+        S("circle", { cx: x(target), cy: yS(q(target)), r: 5, style: "fill:var(--s2);stroke:var(--surface);stroke-width:2" }, g2);
+        S("circle", { cx: x(target), cy: yS(o.L(target, y)), r: 5, style: "fill:var(--accent);stroke:var(--surface);stroke-width:2" }, g2);
+      } else {
+        const t = S("text", { x: dir > 0 ? W - M.r - 4 : M.l + 4, y: yArrow - 8, "text-anchor": dir > 0 ? "end" : "start", style: "fill:var(--accent)" }, s);
+        t.textContent = "step runs off the chart →".replace("→", dir > 0 ? "→" : "←");
+      }
+      S("circle", { cx: x(m0), cy: yS(L0), r: 6.5, style: "fill:var(--fg);stroke:var(--surface);stroke-width:2" }, g2);
+      const Lafter = o.L(target, y);
+      body.querySelector("#cv-read").innerHTML = `
+        <div class="stat"><b>${fmt(g, 3)}</b><span>gradient g (slope here)</span></div>
+        <div class="stat"><b>${fmt(h, 4)}</b><span>Hessian h (curvature here)</span></div>
+        <div class="stat"><b>${(step >= 0 ? "+" : "") + fmt(step, 3)}</b><span>step −g/(h + λ)</span></div>
+        <div class="stat"><b>${o.show(m0)} → ${isFinite(target) ? o.show(target) : "–"}</b><span>${o.unit}</span></div>
+        <div class="stat ${Lafter < L0 ? "good" : "crit"}"><b>${fmt(L0, 3)} → ${fmt(Lafter, 3)}</b><span>true loss before → after</span></div>`;
+      body.querySelector("#cv-leg").innerHTML = `<span><i class="dot" style="background:var(--fg)"></i>current prediction</span><span><i style="background:var(--s1)"></i>true loss for this row</span><span><i style="background:var(--s3)"></i>tangent: uses g only</span><span><i style="background:var(--s2)"></i>bowl XGBoost builds from g and h (+λ)</span><span><i style="background:var(--accent)"></i>the step to the bowl's bottom</span>`;
+      let note;
+      if (st.obj === "reg") {
+        note = `Squared error is already a parabola, so the orange bowl sits exactly on the blue curve and h = 1 everywhere. One step lands on y = ${y} exactly: −g/h = ${fmt(-g, 2)} is just the residual. Raise λ and the bowl gets wider than the real loss, so the step stops short. That is shrinkage.`;
+      } else if (st.obj === "cls") {
+        const p = sig(m0);
+        note = `Logistic: g = p − y = ${fmt(g, 3)} and h = p(1 − p) = ${fmt(h, 4)}. ` +
+          (h < 0.12
+            ? `The model is confident here (p = ${fmt(p, 3)}), so the curve is almost flat or almost straight, h is tiny and the bowl is very wide. ${(y === 1) === (p > 0.5) ? "The row is right and barely asks for anything." : `The row is wrong <em>and</em> confident, so it asks for a huge jump of ${fmt(step, 1)} log-odds. Alone that would be reckless; in a real leaf its small h means its vote counts for little, and λ or <code>max_delta_step</code> cap the step. Try λ = 1.`}`
+            : `Near p = 0.5 the curve bends the most (h peaks at 0.25), so the bowl is narrow and the step is moderate.`) +
+          ` Note that for a single row with y = ${y} the true loss never bottoms out: it keeps falling as the margin heads to ${y ? "+" : "−"}∞. Leaves pool many rows, which is what gives the sum a real minimum.`;
+      } else {
+        note = `Poisson (log link): g = μ − y and h = μ. The curvature grows with the predicted count, so rows with large μ get narrow bowls and small, careful steps on the log scale; rows predicted near zero get wide bowls and big steps. XGBoost's built-in <code>count:poisson</code> also multiplies h by e<sup>max_delta_step</sup> (default 0.7), which shortens every step a little. This chart shows the plain maths.`;
+      }
+      body.querySelector("#cv-note").innerHTML = note;
+    }
+    buildControls();
+    draw();
+  });
 })();
