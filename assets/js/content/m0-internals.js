@@ -171,8 +171,9 @@ XFE.page({
 
   <h3>Gain of a split</h3>
   <p>Splitting a node into left and right replaces one leaf's score with two. The improvement is the split gain:</p>
-  <div class="formula">Gain = ½ [ <span class="frac"><span>G<sub>L</sub>²</span><span>H<sub>L</sub> + λ</span></span> + <span class="frac"><span>G<sub>R</sub>²</span><span>H<sub>R</sub> + λ</span></span> − <span class="frac"><span>(G<sub>L</sub> + G<sub>R</sub>)²</span><span>H<sub>L</sub> + H<sub>R</sub> + λ</span></span> ] − γ</div>
-  <p>The tree takes the split with the largest gain across every feature and every candidate threshold, and only if that gain is positive (after γ) and both children satisfy H ≥ <code>min_child_weight</code>.</p>
+  <div class="formula">Gain = [ <span class="frac"><span>G<sub>L</sub>²</span><span>H<sub>L</sub> + λ</span></span> + <span class="frac"><span>G<sub>R</sub>²</span><span>H<sub>R</sub> + λ</span></span> − <span class="frac"><span>(G<sub>L</sub> + G<sub>R</sub>)²</span><span>H<sub>L</sub> + H<sub>R</sub> + λ</span></span> ]</div>
+  <p>The tree takes the split with the largest gain across every feature and every candidate threshold, and only if that gain is positive, at least γ (<code>gamma</code>, alias <code>min_split_loss</code>), and both children satisfy H ≥ <code>min_child_weight</code>.</p>
+  <p class="sim-note">This is the gain as XGBoost's code computes and reports it (also what <code>gain</code> importance averages). The XGBoost paper writes ½ [ … ] − γ; the library drops the ½, so γ is compared with the full bracket, which is twice the paper's gain.</p>
 
   <div class="callout plain"><span class="label">In plain English</span><p>Gain answers: <b>“how much better are two separate corrections than one shared correction?”</b> If the left group all wants to go up and the right group all wants to go down, two corrections help a lot, so the gain is high. If both groups are a mix, splitting barely helps. γ is a fee per split, and <code>min_child_weight</code> refuses splits that leave a group too small to trust. Try it below: click the bars to see which cut-off separates the low points from the high ones best.</p></div>
 
@@ -209,7 +210,7 @@ XFE.page({
       <tr><td><code>eta</code></td><td>Scales every tree's output.</td><td>Smaller steps spread credit across more trees and more features. Pair with early stopping.</td></tr>
       <tr><td><code>lambda</code> (L2)</td><td>Adds λ to H in every leaf.</td><td>Shrinks leaves built from few rows, so chance splits on noise features earn less gain.</td></tr>
       <tr><td><code>alpha</code> (L1)</td><td>Soft-thresholds G.</td><td>Zeroes out weak leaves. Useful with many sparse or near-useless columns.</td></tr>
-      <tr><td><code>gamma</code></td><td>Subtracts a fixed amount from every split's gain.</td><td>Prunes splits that only fit noise. Set it relative to typical gains, which depend on the target's scale.</td></tr>
+      <tr><td><code>gamma</code></td><td>A split is kept only if its gain is at least γ.</td><td>Prunes splits that only fit noise. Set it relative to typical gains, which depend on the target's scale.</td></tr>
       <tr><td><code>min_child_weight</code></td><td>Requires Σh ≥ value in each child.</td><td>Stops splits on rare categories and extreme values. Counts Hessian, so its meaning changes with the objective.</td></tr>
       <tr><td><code>max_depth</code></td><td>Limits path length.</td><td>Caps how many features can interact along one path (see Module 1).</td></tr>
       <tr><td><code>subsample</code></td><td>Each tree sees a random share of rows.</td><td>A noise feature must look good on many different samples to keep getting picked.</td></tr>
@@ -265,8 +266,8 @@ XFE.page({
   <h2>Categorical splits</h2>
   <p>With <code>enable_categorical=True</code> and a categorical dtype, XGBoost can split on a set of categories instead of a threshold.</p>
   <ul>
-    <li>If a feature has fewer than <code>max_cat_to_onehot</code> categories (default 4), it tries one-vs-rest splits: one category left, all others right.</li>
-    <li>Otherwise it sorts the categories in the node by their gradient statistics (roughly G/H, the leaf value each category would want) and scans that order like a numeric feature. This finds a good partition such as {A, C} vs {B, D} in linear time after sorting.</li>
+    <li>If a feature has fewer than <code>max_cat_to_onehot</code> categories, it tries one-vs-rest splits: one category left, all others right. The default was 4 until XGBoost 3.5, which raised it to UINT32_MAX, so one-vs-rest is now the default for every categorical. Set it to 1 for partition splits, or 4 for the old behaviour.</li>
+    <li>With partition splits (more categories than <code>max_cat_to_onehot</code>), it sorts the categories in the node by their gradient statistics (roughly G/H, the leaf value each category would want) and scans that order like a numeric feature. This finds a good partition such as {A, C} vs {B, D} in linear time after sorting.</li>
     <li><code>max_cat_threshold</code> limits how many categories one side of a split may hold, which limits overfitting on high-cardinality features.</li>
   </ul>
   <p>The sort uses training labels inside the node, so a feature with hundreds of rare levels can be partitioned to fit noise. Module 2 covers when to switch to frequency or out-of-fold target encoding.</p>
@@ -289,7 +290,7 @@ XFE.quiz("m0-s-gamma-scale", {
     { t: "Squared error cannot fit targets below 100.", why: "The scale of y does not limit squared error." },
     { t: "eta must be rescaled, not gamma.", why: "eta is unitless. gamma is in the same units as gain." },
   ],
-  explain: "<p><code>gamma</code> and <code>alpha</code> are in loss units, so they must be retuned whenever the target is rescaled or transformed. <code>lambda</code> is compared with H, which for squared error is a row count, so it is less sensitive to target units.</p>",
+  explain: "<p><code>gamma</code> is in loss units (it scales with y²), and <code>alpha</code> soft-thresholds G, which scales with y. Both must be retuned whenever the target is rescaled or transformed. <code>lambda</code> is compared with H, which for squared error is a row count, so it is less sensitive to target units.</p>",
 });
 XFE.quiz("m0-s-poisson", {
   scenario: true,

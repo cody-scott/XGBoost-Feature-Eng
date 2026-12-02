@@ -321,7 +321,7 @@
     inp.addEventListener("focus", run);
     inp.addEventListener("keydown", (e) => {
       const links = [...box.querySelectorAll("a")];
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && links.length) {
         e.preventDefault();
         active = (active + (e.key === "ArrowDown" ? 1 : -1) + links.length) % links.length;
         links.forEach((l, i) => l.classList.toggle("active", i === active));

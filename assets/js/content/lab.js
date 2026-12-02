@@ -151,7 +151,7 @@
       if (b.newEntities) add("info", "te", "New entities get the prior", "Unseen entities have no encoding; make sure the smoothing prior is sensible and attributes carry the signal.", "");
     }
     if (on("rawid")) {
-      if (b.newEntities) add("warn", "rawid", "Raw ID when new entities appear", "The model memorises training entities. New ones follow the missing path and get a generic prediction.", "Replace the ID with descriptive attributes, or keep it but validate with grouped folds.");
+      if (b.newEntities) add("warn", "rawid", "Raw ID when new entities appear", "The model memorises training entities. New ones fall on the “not chosen” side of every ID split and get a generic prediction.", "Replace the ID with descriptive attributes, or keep it but validate with grouped folds.");
       else add("info", "rawid", "Raw ID is acceptable here", "The same entities appear in production. Consider interaction_constraints to stop ID × calendar noise.", "");
     }
     if (on("onehot")) add("warn", "onehot", "3,000 one-hot columns", "Sparse dummies are slow, each column is rarely split on, and new desks get all zeros.", "Use native categorical with grouping, frequency encoding, out-of-fold target encoding, or drop for attributes.");

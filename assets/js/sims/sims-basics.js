@@ -37,7 +37,7 @@
             if (v0 === v1) continue;
             const GR = G - GL, HR = H - HL;
             if (HL < p.minChild || HR < p.minChild) continue;
-            const gain = 0.5 * (GL * GL / (HL + p.lambda) + GR * GR / (HR + p.lambda) - G * G / (H + p.lambda)) - p.gamma;
+            const gain = (GL * GL / (HL + p.lambda) + GR * GR / (HR + p.lambda) - G * G / (H + p.lambda)) - p.gamma; // XGBoost convention: no 1/2
             const c = p.monotone ? p.monotone[f] : 0;
             if (c) {
               const wl = XFE.clamp(-GL / (HL + p.lambda), lo, hi), wr = XFE.clamp(-GR / (HR + p.lambda), lo, hi);
@@ -88,7 +88,7 @@
     const ctl = body.querySelector("#g-ctl");
     seg(ctl, { label: "Objective", value: "reg", options: [["reg", "reg:squarederror"], ["cls", "binary:logistic"]], onChange: (v) => { st.obj = v; st.pick = null; draw(); } });
     slider(ctl, { id: "g-lam", label: "lambda (L2 on leaf weights)", min: 0, max: 20, step: 0.5, value: 1, onInput: (v) => { st.lambda = v; draw(); } });
-    slider(ctl, { id: "g-gam", label: "gamma (min gain to split)", min: 0, max: 60, step: 1, value: 0, onInput: (v) => { st.gamma = v; draw(); } });
+    slider(ctl, { id: "g-gam", label: "gamma (min gain to split)", min: 0, max: 120, step: 1, value: 0, onInput: (v) => { st.gamma = v; draw(); } });
     slider(ctl, { id: "g-mcw", label: "min_child_weight (Σh per child)", min: 0, max: 6, step: 0.25, value: 1, onInput: (v) => { st.mcw = v; draw(); } });
     const wrap = body.querySelector("#g-chart");
     const tip = tooltip(wrap);
@@ -104,7 +104,7 @@
         let GL = 0, HL = 0;
         for (let i = 0; i <= k; i++) { GL += g[i]; HL += h[i]; }
         const GR = G - GL, HR = Hs - HL;
-        const raw = 0.5 * (GL * GL / (HL + st.lambda) + GR * GR / (HR + st.lambda) - G * G / (Hs + st.lambda));
+        const raw = GL * GL / (HL + st.lambda) + GR * GR / (HR + st.lambda) - G * G / (Hs + st.lambda); // as XGBoost reports it (no 1/2)
         const ok = HL >= st.mcw && HR >= st.mcw;
         cands.push({ k, thr: (xs[k] + xs[k + 1]) / 2, GL, HL, GR, HR, raw, gain: raw - st.gamma, ok, wl: -GL / (HL + st.lambda), wr: -GR / (HR + st.lambda) });
       }
@@ -157,7 +157,7 @@
           <div class="stat"><b>${fmt(sel.GL, 2)} / ${fmt(sel.HL, 2)}</b><span>G<sub>L</sub> / H<sub>L</sub></span></div>
           <div class="stat"><b>${fmt(sel.GR, 2)} / ${fmt(sel.HR, 2)}</b><span>G<sub>R</sub> / H<sub>R</sub></span></div>
           <div class="stat"><b>${fmt(sel.wl, 3)} | ${fmt(sel.wr, 3)}</b><span>leaf w* = −G/(H+λ)</span></div>
-          <div class="stat ${take ? "good" : "crit"}"><b>${fmt(sel.gain, 2)}</b><span>${take ? "gain − γ > 0: split" : sel.ok ? "gain − γ ≤ 0: pruned" : "blocked by min_child_weight"}</span></div>`;
+          <div class="stat ${take ? "good" : "crit"}"><b>${fmt(sel.gain, 2)}</b><span>${take ? "gain ≥ γ: split" : sel.ok ? "gain < γ: not split" : "blocked by min_child_weight"}</span></div>`;
       }
       body.querySelector("#g-note").innerHTML = cls
         ? `Logistic loss: g = p − y and h = p(1−p) = 0.25 at p = 0.5, so each row carries only 0.25 of hessian. With <code>min_child_weight</code> = 1 a child needs at least 4 rows. On rare-positive data, h shrinks further as p → 0, which is why the guide lowers <code>min_child_weight</code> for extreme imbalance. Click a bar to inspect that split; orange lines are the two leaf values (as probabilities).`

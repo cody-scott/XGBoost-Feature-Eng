@@ -73,9 +73,9 @@
         const a = full.agg.get(k.c); if (!a) return;
         const xv = x(Math.log10(a.n) + (k.c % 7) * 0.004);
         const rawMean = a.s / a.n, sm = full.enc(k.c);
-        S("line", { x1: xv, x2: xv, y1: yS(Math.min(0.7, rawMean)), y2: yS(sm), style: "stroke:var(--line);stroke-width:1" }, s);
+        S("line", { x1: xv, x2: xv, y1: yS(Math.min(0.7, rawMean)), y2: yS(Math.min(0.7, sm)), style: "stroke:var(--line);stroke-width:1" }, s);
         S("circle", { cx: xv, cy: yS(Math.min(0.7, rawMean)), r: 3, style: "fill:var(--s2);opacity:.75" }, s);
-        const c = S("circle", { cx: xv, cy: yS(sm), r: 3.6, style: "fill:var(--s1);stroke:var(--surface);stroke-width:1" }, s);
+        const c = S("circle", { cx: xv, cy: yS(Math.min(0.7, sm)), r: 3.6, style: "fill:var(--s1);stroke:var(--surface);stroke-width:1" }, s);
         c.addEventListener("pointermove", (ev) => { const q = pt(s, ev); tip.show(q.px, q.py, `model #${k.c + 1}: n = ${a.n}<br>raw mean ${pct(rawMean, 1)} → encoded ${pct(sm, 1)}${st.signal === "real" ? `<br>true rate ${pct(k.rate, 1)}` : ""}`); });
         c.addEventListener("pointerleave", () => tip.hide());
       });

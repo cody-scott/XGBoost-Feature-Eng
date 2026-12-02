@@ -505,11 +505,11 @@ df = df.with_columns(
 select *,
     hour(created_ts)                                     as created_hour,
     dayofweekiso(created_ts)                             as created_dow,
-    datediff('hour', created_ts, booking_start)          as lead_time_h,
-    datediff('minute', booking_start, booking_end)       as duration_min,
+    floor(datediff('second', created_ts, booking_start) / 3600) as lead_time_h,   -- elapsed, like polars
+    floor(datediff('second', booking_start, booking_end) / 60)  as duration_min,
     datediff('day', install_date, as_of_date) / 365.25   as asset_age_y
 from {{ ref('stg_bookings') }}`,
-  })}
+  }, "Snowflake's DATEDIFF counts unit boundaries crossed (10:59 → 11:01 is 1 hour), while polars' total_hours() measures elapsed time. Compute from seconds so both paths agree; a one-hour mismatch is train/serve skew.")}
 
   <h2>Text and strings</h2>
   <ul>

@@ -126,7 +126,7 @@ pit = (
   <div data-quiz="m4-q-group"></div>
 
   <h2>Duplicate and overlap leakage</h2>
-  <p>Near-identical rows on both sides of a split let the model “recognise” validation rows. In time series this comes from overlap: a label “failure within 7 days” at day d and day d + 1 share six days of outcome. If the last training day is d and the first validation day is d + 1, the training label already contains most of the validation label. Leave a gap of at least <code>max(horizon, label window)</code> between train and validation. In finance this is called an embargo.</p>
+  <p>Near-identical rows on both sides of a split let the model “recognise” validation rows. In time series this comes from overlap: a label “failure within 7 days” at day d and day d + 1 share six days of outcome. If the last training day is d and the first validation day is d + 1, the training label already contains most of the validation label. Leave a gap of at least <code>max(horizon, label window)</code> between train and validation. In finance, dropping training rows whose labels overlap the validation period is called purging, and an extra gap after the validation period is called an embargo.</p>
 
   <div data-quiz="m4-q-types"></div>
 
@@ -313,41 +313,72 @@ print(f"CV MAE {np.mean(scores):.3f} ± {np.std(scores):.3f}, retrain with {fina
   <p>Out-of-fold encoding (<a href="#m2-categorical">Module 2</a>) is not enough for time series, because other folds include the future. Use <b>expanding</b> statistics: each row sees only rows strictly before its timestamp, and only rows already landed at T.</p>
   ${XFE.code({
     sql: `
--- Expanding, smoothed target encoding of pump model, as of each row
-with s as (
-  select
-    *,
-    sum(failed_7d) over (partition by pump_model order by prediction_ts
-                         rows between unbounded preceding and 1 preceding) as prior_pos,
-    count(*)       over (partition by pump_model order by prediction_ts
-                         rows between unbounded preceding and 1 preceding) as prior_n,
-    avg(failed_7d) over (order by prediction_ts
-                         rows between unbounded preceding and 1 preceding) as prior_global
+-- Expanding, smoothed target encoding of pump model, as of each day.
+-- The spine has one row per pump per day, so many rows share a day within a model.
+-- Aggregate to (model, day) first; otherwise ROWS frames count pumps, not days,
+-- and "1 preceding" picks up other pumps' labels from the same day.
+with daily as (
+  select pump_model, prediction_ts::date as d,
+         sum(failed_7d) as pos, count(*) as n
   from {{ ref('spine_pump_daily') }}
+  group by 1, 2
+),
+global_daily as (
+  select d, sum(pos) as pos, sum(n) as n from daily group by 1
+),
+enc as (
+  select
+    m.pump_model, m.d,
+    sum(m.pos) over (partition by m.pump_model order by m.d
+                     rows between unbounded preceding and 1 preceding) as prior_pos,
+    sum(m.n)   over (partition by m.pump_model order by m.d
+                     rows between unbounded preceding and 1 preceding) as prior_n
+  from daily m
+),
+glob as (
+  select d,
+         sum(pos) over (order by d rows between unbounded preceding and 1 preceding)
+       / nullif(sum(n) over (order by d rows between unbounded preceding and 1 preceding), 0) as prior_global
+  from global_daily
 )
 select
-  *,
-  (coalesce(prior_pos, 0) + 20 * prior_global) / (coalesce(prior_n, 0) + 20) as te_pump_model
-from s`,
+  s.*,
+  (coalesce(e.prior_pos, 0) + 20 * g.prior_global) / (coalesce(e.prior_n, 0) + 20) as te_pump_model
+from {{ ref('spine_pump_daily') }} s
+join enc  e on e.pump_model = s.pump_model and e.d = s.prediction_ts::date
+join glob g on g.d = s.prediction_ts::date`,
     polars: `
 import polars as pl
 
 M = 20  # smoothing strength
-df = (
-    df.sort("prediction_ts")
+
+# One row per pump per day: aggregate to (model, day) so that "earlier" means
+# earlier days, not earlier rows of the same day.
+daily = (
+    df.group_by("pump_model", pl.col("prediction_ts").dt.date().alias("d"))
+    .agg(pos=pl.col("failed_7d").sum(), n=pl.len())
+    .sort("pump_model", "d")
     .with_columns(
-        prior_pos=pl.col("failed_7d").shift(1).cum_sum().over("pump_model").fill_null(0),
-        prior_n=pl.col("failed_7d").shift(1).cum_count().over("pump_model").fill_null(0),
-        prior_global=pl.col("failed_7d").shift(1).cum_sum() / pl.int_range(pl.len()),
+        prior_pos=pl.col("pos").cum_sum().shift(1).over("pump_model").fill_null(0),
+        prior_n=pl.col("n").cum_sum().shift(1).over("pump_model").fill_null(0),
     )
+)
+glob = (
+    daily.group_by("d").agg(pl.col("pos").sum(), pl.col("n").sum()).sort("d")
+    .select("d", prior_global=pl.col("pos").cum_sum().shift(1) / pl.col("n").cum_sum().shift(1))
+)
+df = (
+    df.with_columns(d=pl.col("prediction_ts").dt.date())
+    .join(daily.select("pump_model", "d", "prior_pos", "prior_n"), on=["pump_model", "d"], how="left")
+    .join(glob, on="d", how="left")
     .with_columns(
         te_pump_model=(pl.col("prior_pos") + M * pl.col("prior_global"))
         / (pl.col("prior_n") + M)
     )
 )`,
-  }, "Smooth toward the global prior so early, sparse rows don't get extreme values.")}
-  <div class="callout leak"><span class="label">Label latency</span><p>A 7-day failure label is only known 7 days later. At prediction time T, rows from the last 7 days have no label yet. An expanding encoding that uses “1 preceding” still leaks those unresolved labels. Lag the encoding window by the label window: <code>rows between unbounded preceding and 7 preceding</code> on a daily spine, or filter <code>label_known_ts &lt;= prediction_ts</code>.</p></div>
-  <p>Seasonal profiles follow the same rule: trailing or expanding windows, ending before T − latency. See <a href="#m3-profiles">Module 3</a>.</p>
+  }, "Smooth toward the global prior so early, sparse rows don't get extreme values. Aggregating per day first is what makes the frame mean days: with one row per pump per day, a raw ROWS frame counts pumps.")}
+  <div class="callout leak"><span class="label">Label latency</span><p>A 7-day failure label is only known 7 days later. At prediction time T, rows from the last 7 days have no label yet. An expanding encoding that uses “1 preceding” still leaks those unresolved labels. Lag the encoding window by the label window: <code>rows between unbounded preceding and 7 preceding</code> on the per-day aggregate (one row per model per day, so 7 rows are 7 days), or filter <code>label_known_ts &lt;= prediction_ts</code>.</p></div>
+  <p>Seasonal profiles follow the same rule: trailing or expanding windows, ending before T − latency. See <a href="#m3-context">Module 3</a>.</p>
   <div data-quiz="m4-q-es"></div>
   `,
 });
@@ -587,7 +618,7 @@ select
   s.pump_id,
   s.prediction_date,
   count(w.work_order_id)                      as wo_count_30d,
-  sum(iff(w.wo_type = 'corrective', 1, 0))    as corrective_wo_30d,
+  sum(iff(w.wo_type = 'CORRECTIVE', 1, 0))    as corrective_wo_30d,
   max(w.closed_ts)                            as last_wo_closed_ts
 from {{ ref('spine_pump_daily') }} s
 left join {{ ref('stg_work_orders') }} w
