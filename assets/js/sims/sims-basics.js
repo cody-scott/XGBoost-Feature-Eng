@@ -617,4 +617,143 @@
     buildControls();
     draw();
   });
+
+  /* ---------------- link functions: one leaf value, three starting points ---------------- */
+  XFE.sim("linkscale", function (el) {
+    const body = simShell(el, "Simulator", "The same leaf value, added to three different starting predictions");
+    body.innerHTML = `<div class="sim-cols"><div class="chart-wrap" id="lk-chart"></div><div class="controls" id="lk-ctl"></div></div><div class="table-wrap"><table id="lk-tab"></table></div><div class="legend" id="lk-leg"></div><p class="sim-note" id="lk-note"></p>`;
+    const sig = (z) => 1 / (1 + Math.exp(-z));
+    const LINK = {
+      id: {
+        name: "identity (squared error)", inv: (m) => m, fwd: (a) => a, bases: [5, 15, 25], lo: 0, hi: 32, wMax: 6, w: 3, wStep: 0.1,
+        xl: "tree scale = answer scale (ML/day)", yl: "prediction (ML/day)", show: (a) => fmt(a, 1), unit: "ML/day",
+      },
+      log: {
+        name: "log (Poisson, gamma, Tweedie)", inv: (m) => Math.exp(m), fwd: (a) => Math.log(a), bases: [1, 4, 12], lo: -1.2, hi: 3.4, wMax: 1.5, w: 0.4, wStep: 0.01,
+        xl: "tree scale: margin m = log(expected breaks)", yl: "expected breaks per month", show: (a) => fmt(a, 2), unit: "breaks",
+      },
+      logit: {
+        name: "logit (logistic)", inv: sig, fwd: (p) => Math.log(p / (1 - p)), bases: [0.02, 0.5, 0.9], lo: -6, hi: 5, wMax: 2.5, w: 1, wStep: 0.05,
+        xl: "tree scale: margin m = log-odds of failure", yl: "probability of failure", show: (a) => fmt(a, 3), unit: "probability",
+      },
+    };
+    const st = { link: "log", w: LINK.log.w };
+    const ctl = body.querySelector("#lk-ctl"), wrap = body.querySelector("#lk-chart");
+    function buildControls() {
+      ctl.innerHTML = "";
+      seg(ctl, { label: "Link", value: st.link, options: [["id", "identity"], ["log", "log"], ["logit", "logit"]], onChange: (v) => { st.link = v; st.w = LINK[v].w; buildControls(); draw(); } });
+      const L = LINK[st.link];
+      slider(ctl, { id: "lk-w", label: "Leaf value w (added on the tree scale)", min: -L.wMax, max: L.wMax, step: L.wStep, value: st.w, fmt: (v) => (v >= 0 ? "+" : "") + fmt(v, 2), onInput: (v) => { st.w = v; draw(); } });
+      const p = document.createElement("p"); p.className = "sim-note";
+      p.textContent = "The leaf adds the same w to all three rows. Watch how far each one moves in real units.";
+      ctl.appendChild(p);
+    }
+    function draw() {
+      const L = LINK[st.link], w = st.w;
+      const N = 200, xs = [];
+      for (let k = 0; k <= N; k++) xs.push(L.lo + (k / N) * (L.hi - L.lo));
+      const ys = xs.map(L.inv);
+      const yLo = st.link === "id" ? 0 : 0, yHi = st.link === "logit" ? 1 : Math.max(...ys);
+      wrap.querySelectorAll("svg").forEach((s) => s.remove());
+      const s = svg(wrap, W, H, "Inverse link curve mapping the tree scale to the answer scale, with three rows moved by the same leaf value");
+      const x = scale(L.lo, L.hi, M.l, W - M.r), yS = scale(yLo, yHi, H - M.b, M.t);
+      axes(s, { x, y: yS, w: W, h: H, m: M, xt: ticks(L.lo, L.hi, 6), yt: ticks(yLo, yHi, 4), yf: (v) => +v.toFixed(2), xl: L.xl, yl: L.yl });
+      const defs = S("defs", null, s);
+      const cp = S("clipPath", { id: "lk-clip" }, defs);
+      S("rect", { x: M.l, y: M.t - 4, width: W - M.l - M.r, height: H - M.t - M.b + 4 }, cp);
+      const g = S("g", { "clip-path": "url(#lk-clip)" }, s);
+      S("path", { d: path(xs.map((m, i) => [x(m), yS(ys[i])])), style: "stroke:var(--s1);stroke-width:2.6;fill:none" }, g);
+      const cols = ["var(--s2)", "var(--s3)", "var(--accent)"];
+      const rows = L.bases.map((a0, i) => {
+        const m0 = L.fwd(a0), m1 = m0 + w, a1 = L.inv(m1);
+        const c = cols[i], yb = H - M.b - 8 - i * 9;
+        // horizontal: the leaf value, identical length for every row
+        S("line", { x1: x(m0), x2: x(m1), y1: yb, y2: yb, style: `stroke:${c};stroke-width:3` }, g);
+        // vertical: the change on the answer scale
+        S("line", { x1: x(m1), x2: x(m1), y1: yS(a0), y2: yS(a1), style: `stroke:${c};stroke-width:3` }, g);
+        S("line", { x1: x(m0), x2: x(m1), y1: yS(a0), y2: yS(a0), style: `stroke:${c};stroke-width:1.2;stroke-dasharray:3 3` }, g);
+        S("circle", { cx: x(m0), cy: yS(a0), r: 5, style: `fill:var(--surface);stroke:${c};stroke-width:2.4` }, g);
+        S("circle", { cx: x(m1), cy: yS(a1), r: 5.5, style: `fill:${c};stroke:var(--surface);stroke-width:2` }, g);
+        return { a0, a1, m0, m1 };
+      });
+      const sign = (v, d) => (v >= 0 ? "+" : "−") + fmt(Math.abs(v), d);
+      const d = st.link === "logit" ? 3 : st.link === "log" ? 2 : 1;
+      body.querySelector("#lk-tab").innerHTML = `<thead><tr><th>row</th><th>tree scale before → after</th><th>answer before → after</th><th>change in ${L.unit}</th><th>change in %</th></tr></thead><tbody>${rows.map((r, i) =>
+        `<tr><td><i class="dot" style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${cols[i]}"></i> ${["low", "middle", "high"][i]}</td><td>${fmt(r.m0, 2)} → ${fmt(r.m1, 2)} (${sign(w, 2)})</td><td>${L.show(r.a0)} → ${L.show(r.a1)}</td><td><b>${sign(r.a1 - r.a0, d)}</b></td><td>${sign((r.a1 / r.a0 - 1) * 100, 0)}%</td></tr>`).join("")}</tbody>`;
+      body.querySelector("#lk-leg").innerHTML = `<span><i style="background:var(--s1)"></i>link curve: turns the tree scale into the answer</span><span><i class="dot" style="background:var(--fg)"></i>hollow = before, filled = after the leaf</span>`;
+      let note;
+      if (st.link === "id") note = `Identity link: the trees add straight onto the answer. Every row moves by exactly ${sign(w, 1)} ML/day, whether it started at 5 or 25. The percentage change is large for the small row and small for the big one.`;
+      else if (st.link === "log") note = `Log link: the leaf adds ${sign(w, 2)} on the log scale, which <b>multiplies</b> every row by e<sup>${fmt(w, 2)}</sup> = ×${fmt(Math.exp(w), 3)}. So every row moves by the same <b>percentage</b> (${sign((Math.exp(w) - 1) * 100, 0)}%), but by very different numbers of breaks: ${sign(rows[0].a1 - rows[0].a0, 2)} for the quiet zone, ${sign(rows[2].a1 - rows[2].a0, 2)} for the busy one. No leaf value can ever push a count below zero.`;
+      else note = `Logit link: the leaf adds ${sign(w, 2)} to the log-odds. Near p = 0.5 the curve is steep, so the probability moves a lot. Near 0 or 1 it is flat, so the same push barely moves it. This is the same reason h = p(1 − p) is small for confident rows.`;
+      body.querySelector("#lk-note").innerHTML = note;
+    }
+    buildControls();
+    draw();
+  });
+
+  /* ---------------- how split gain scales with the target's units ---------------- */
+  XFE.sim("unitgain", function (el) {
+    const body = simShell(el, "Simulator", "Change the target's units and watch the gain of the same split move against gamma");
+    body.innerHTML = `<div class="sim-cols"><div class="chart-wrap" id="ug-chart"></div><div class="controls" id="ug-ctl"></div></div><div class="table-wrap"><table id="ug-tab"></table></div><p class="sim-note" id="ug-note"></p>`;
+    const UNITS = [[1, "m³/day (×1)"], [10, "÷10"], [100, "÷100"], [1000, "ML/day (÷1,000)"], [10000, "÷10,000"]];
+    const st = { u: 0, gamma: 5, eff: 0.003, n: 100 };
+    const LAM = 1;
+    const OBJ = [
+      { k: "sq", name: "squared error", c: "var(--s1)", gh: (mu, y) => [mu - y, 1], power: "y²" },
+      { k: "poi", name: "Poisson", c: "var(--s2)", gh: (mu, y) => [mu - y, mu], power: "y¹" },
+      { k: "tw", name: "Tweedie ρ = 1.5", c: "var(--s3)", gh: (mu, y) => [-y / Math.sqrt(mu) + Math.sqrt(mu), 0.5 * y / Math.sqrt(mu) + 0.5 * Math.sqrt(mu)], power: "y^0.5" },
+      { k: "gam", name: "gamma loss", c: "var(--accent)", gh: (mu, y) => [1 - y / mu, y / mu], power: "y⁰ (none)" },
+    ];
+    const ctl = body.querySelector("#ug-ctl"), wrap = body.querySelector("#ug-chart");
+    slider(ctl, { id: "ug-u", label: "Target units", min: 0, max: UNITS.length - 1, step: 1, value: st.u, fmt: (v) => UNITS[v][1], onInput: (v) => { st.u = v; draw(); } });
+    slider(ctl, { id: "ug-gam", label: "gamma (min_split_loss)", min: -2, max: 6, step: 0.5, value: Math.log10(st.gamma), fmt: (v) => fmtBig(10 ** v), onInput: (v) => { st.gamma = 10 ** v; draw(); } });
+    slider(ctl, { id: "ug-eff", label: "How different hot and cool days are", min: 0.001, max: 0.05, step: 0.001, value: st.eff, fmt: (v) => "±" + (v * 100).toFixed(1) + "%", onInput: (v) => { st.eff = v; draw(); } });
+    seg(ctl, { label: "Days on each side of the split", value: String(st.n), options: [["100", "100"], ["1000", "1,000"], ["10000", "10,000"]], onChange: (v) => { st.n = +v; draw(); } });
+    function fmtBig(v) {
+      if (!isFinite(v)) return "–";
+      const a = Math.abs(v);
+      if (a >= 1e6 || (a > 0 && a < 1e-3)) return v.toExponential(1).replace("e+", "e");
+      return a >= 100 ? Math.round(v).toLocaleString("en-US") : +v.toPrecision(3) + "";
+    }
+    function draw() {
+      const div = UNITS[st.u][0];
+      const base = 20000 / div, yHot = base * (1 + st.eff), yCool = base * (1 - st.eff);
+      // one node, current prediction = the mean for every day; split = hot vs cool
+      const res = OBJ.map((o) => {
+        const [gH, hH] = o.gh(base, yHot), [gC, hC] = o.gh(base, yCool);
+        const GL = st.n * gH, HL = st.n * hH, GR = st.n * gC, HR = st.n * hC;
+        const gain = (GL * GL) / (HL + LAM) + (GR * GR) / (HR + LAM) - ((GL + GR) ** 2) / (HL + HR + LAM);
+        return Object.assign({ GL, HL, gain }, o);
+      });
+      wrap.querySelectorAll("svg").forEach((s) => s.remove());
+      const s = svg(wrap, W, H, "Split gain for four objectives on a log scale, compared with the gamma threshold");
+      const lo = -8, hi = 10;
+      const x = scale(lo, hi, M.l + 92, W - M.r);
+      const g = S("g", null, s);
+      for (let e = lo; e <= hi; e += 2) {
+        S("line", { x1: x(e), x2: x(e), y1: M.t, y2: H - M.b, class: "grid" }, g);
+        const t = S("text", { x: x(e), y: H - M.b + 15, "text-anchor": "middle" }, g); t.textContent = "1e" + e;
+      }
+      const tl = S("text", { x: (M.l + 92 + W - M.r) / 2, y: H - 2, "text-anchor": "middle" }, g); tl.textContent = "split gain (log scale: each grid line is ×100)";
+      const gx = x(XFE.clamp(Math.log10(st.gamma), lo, hi));
+      S("rect", { x: M.l + 92, y: M.t, width: Math.max(0, gx - M.l - 92), height: H - M.t - M.b, style: "fill:var(--crit, #c0392b);opacity:0.08" }, g);
+      S("line", { x1: gx, x2: gx, y1: M.t, y2: H - M.b, style: "stroke:var(--fg);stroke-width:2;stroke-dasharray:5 4" }, g);
+      const gt = S("text", { x: gx + 4, y: M.t + 10, "text-anchor": "start" }, g); gt.textContent = "gamma = " + fmtBig(st.gamma);
+      const bt = S("text", { x: M.l + 96, y: H - M.b - 6, "text-anchor": "start", style: "fill:var(--muted)" }, g); bt.textContent = "blocked";
+      const rowH = (H - M.t - M.b - 20) / res.length;
+      res.forEach((r, i) => {
+        const yy = M.t + 26 + i * rowH;
+        const lab = S("text", { x: M.l + 86, y: yy + 4, "text-anchor": "end" }, g); lab.textContent = r.name;
+        const lg = r.gain > 0 ? Math.log10(r.gain) : lo;
+        const cx = x(XFE.clamp(lg, lo, hi));
+        S("line", { x1: x(lo), x2: cx, y1: yy, y2: yy, style: `stroke:${r.c};stroke-width:3;opacity:0.5` }, g);
+        S("circle", { cx, cy: yy, r: 7, style: `fill:${r.gain >= st.gamma ? r.c : "var(--surface)"};stroke:${r.c};stroke-width:2.5` }, g);
+      });
+      body.querySelector("#ug-tab").innerHTML = `<thead><tr><th>objective</th><th>G on the hot side</th><th>H on the hot side</th><th>gain</th><th>vs gamma</th><th>gain scales with</th></tr></thead><tbody>${res.map((r) =>
+        `<tr><td>${r.name}</td><td>${fmtBig(r.GL)}</td><td>${fmtBig(r.HL)}</td><td><b>${fmtBig(r.gain)}</b></td><td>${r.gain >= st.gamma ? "kept" : "<b>blocked</b>"}</td><td>${r.power}</td></tr>`).join("")}</tbody>`;
+      const sq = res[0];
+      body.querySelector("#ug-note").innerHTML = `Every day is predicted at ${fmtBig(base)} (the average). Hot days are really ${fmtBig(yHot)}, cool days ${fmtBig(yCool)}. Under squared error each hot day's g is ${fmtBig(sq.GL / st.n)} and h is 1, so G = ${fmtBig(sq.GL)} and H = ${fmtBig(sq.HL)}. Move the units slider one step: G shrinks 10×, H stays put, so the gain shrinks 100×. Poisson's H shrinks along with G, so its gain shrinks only 10× per step. The gamma loss's g = 1 − y/μ is a ratio, so changing units changes nothing at all. (λ = 1 here. Once H falls below about 1, λ takes over the denominator, which is why Poisson and Tweedie bend at the smallest units.)`;
+    }
+    draw();
+  });
 })();

@@ -434,6 +434,8 @@ XFE.page({
 
   <div class="callout plain"><span class="label">In plain English</span><p>The objective is your definition of “wrong”. Squared error treats every unit of miss the same. Logistic (yes/no) cares about probabilities, and rows the model is already confident about barely count. Poisson and gamma care about <em>percentage</em> misses. Because the definition of wrong changes, the same column can be very useful under one objective and less useful under another.</p></div>
 
+  <p class="sim-note">New to link functions? <a href="#m0-links">Links, Poisson and units</a> explains log links, what a Poisson leaf value means, and why target units change split gain, in plain English.</p>
+
   <div data-quiz="m0-q-logistic-mcw"></div>
 
   <h2>Regularisation knobs and what they do to features</h2>
@@ -455,6 +457,221 @@ XFE.page({
   <details class="deeper"><summary>Go deeper: why many weak features hurt small datasets</summary>
   <p>With k candidate features and n rows, the best gain found at a node is the maximum of roughly k × (number of thresholds) noisy estimates. The expected maximum of noise grows with the number of candidates. With 500 rolling-window features on 2,000 rows, some pure-noise feature will often beat the real signal at deeper nodes. λ, <code>min_child_weight</code>, <code>colsample_*</code> and early stopping all reduce this, but the cleanest fix is fewer, better features, which Module 5 covers.</p>
   </details>
+  `,
+});
+
+/* ---------------- page 1b: link functions, Poisson and units ---------------- */
+XFE.quiz("m0-q-link-double", {
+  q: "A count:poisson model of monthly main breaks has one leaf with value +0.69 (log scale, after eta). Zone A is currently predicted at 4 breaks a month and zone B at 40. Both land in this leaf. What happens to their predictions?",
+  opts: [
+    { t: "Both double: A goes to about 8 and B to about 80.", ok: true, why: "e^0.69 ≈ 2. On a log link a leaf value multiplies, so every row in the leaf moves by the same percentage." },
+    { t: "Both go up by 0.69 breaks: A to 4.69, B to 40.69.", why: "That is what an identity link (squared error) would do. Poisson adds on the log scale, not the count scale." },
+    { t: "A goes up by 69% and B barely moves, because large counts are already pinned down.", why: "The percentage change is the same for every row in a leaf. What differs is the change in breaks: +4 for A, +40 for B." },
+    { t: "It depends on max_delta_step, which caps the change in breaks.", why: "max_delta_step caps the leaf value on the log scale when the tree is built. Once the leaf is +0.69, the effect is ×2 for everyone." },
+  ],
+  explain: "<p>Read a log-link leaf value as a multiplier: e<sup>w</sup>. Handy values: +0.1 ≈ +10%, +0.41 ≈ +50%, +0.69 = ×2, −0.69 = ÷2. SHAP values from these models are on the same log scale, so the same reading applies to them.</p>",
+});
+XFE.quiz("m0-q-link-leaf", {
+  q: "Three zones land in one count:poisson leaf. They are currently predicted at 2, 3 and 5 breaks (10 in total) and actually had 4, 4 and 7 (15 in total). Ignoring λ and max_delta_step, what leaf value does −G/H give, and what does it mean?",
+  opts: [
+    { t: "+0.5 on the log scale: the leaf says these zones are about 50% under-predicted, so it scales all three up.", ok: true, why: "G = Σ(μ − y) = 10 − 15 = −5 and H = Σμ = 10, so −G/H = 5/10 = 0.5. That is (actual − expected) ÷ expected for the leaf as a whole." },
+    { t: "+5: the leaf adds the 5 missing breaks.", why: "5 is the missing count, but Poisson divides it by the expected total (H = 10), and the result is on the log scale." },
+    { t: "+1.67: it adds the average missing count per zone.", why: "That is the squared-error answer (average residual) and it would be in breaks, not log units." },
+    { t: "log(15) = 2.71, the log of the actual total.", why: "The leaf is a correction on top of the current prediction, not a fresh prediction." },
+  ],
+  explain: "<p>For Poisson, −G/H = (actual total − expected total) ÷ expected total: the leaf's percentage miss. The exact best log-scale value is log(15/10) = 0.405; the Newton step 0.5 overshoots a little and later trees tidy up. XGBoost's built-in <code>count:poisson</code> multiplies H by e<sup>0.7</sup> ≈ 2 by default (<code>max_delta_step</code> = 0.7), so it would actually take about +0.25 here: a deliberately cautious half step.</p>",
+});
+XFE.quiz("m0-q-link-units", {
+  q: "You tuned gamma = 2 on a reg:gamma model of daily zone demand in m³. You now train the same model on demand in ML/day (every target divided by 1,000). Does gamma need retuning?",
+  opts: [
+    { t: "No. Under reg:gamma, g = 1 − y/μ and h = y/μ are ratios, so they are identical in any units and so is every split gain.", ok: true, why: "Divide y and μ by 1,000 and y/μ does not change. The log link soaks up the unit change into the base score." },
+    { t: "Yes: divide it by 10⁶, because gains scale with the square of the units.", why: "That rule is for squared error, where g is a residual in target units and h is 1." },
+    { t: "Yes: divide it by 1,000, because gains scale with the units.", why: "That is the Poisson rule (G and H both scale with y). Gamma's statistics are unit-free." },
+    { t: "No, because gamma is always measured in rows.", why: "gamma is compared with gain, which is in loss units. It just happens that gamma-objective gains have no units." },
+  ],
+  explain: "<p>How much gain moves when you change the target's units depends on the objective: squared error ∝ y², Poisson ∝ y, Tweedie ∝ y<sup>2−ρ</sup>, gamma not at all. Gains still grow with the number of rows under every objective, so a gamma tuned on one year of data is relatively weaker on five.</p>",
+});
+
+XFE.page({
+  id: "m0-links",
+  module: "m0",
+  title: "Link functions, Poisson and units, in plain English",
+  nav: "Links, Poisson and units",
+  summary: "Why a Poisson model's trees add up “log counts”, what a leaf value of +0.4 really does to a prediction, how Poisson decides what counts as wrong, and why changing the target's units can quietly break gamma.",
+  keywords: "link function log link logit identity inverse link margin log scale multiplicative poisson count gamma tweedie exposure offset base_margin rate units scale gamma min_split_loss gain scales square target units output_margin shap log scale",
+  html: `
+  <p>The previous pages say things like “Poisson uses a log link” and “gains scale with the square of the target's units”. This page explains both slowly, with small numbers you can check by hand. No calculus is needed.</p>
+
+  <h2>1. Trees live on their own scale</h2>
+  <p>Every XGBoost model, whatever the objective, does the same thing inside: it adds up leaf values. The first tree gives +0.3, the next −0.1, the next +0.05, and so on. That running total is called the <b>margin</b>, or the <b>tree scale</b>.</p>
+  <p>The trouble is that the thing you want to predict often has rules that a plain sum would break:</p>
+  <ul>
+    <li>A <b>count</b> of main breaks can never be negative. Adding up trees could easily give −2.</li>
+    <li>A <b>probability</b> of pump failure must stay between 0 and 1. A sum could give 1.4.</li>
+    <li>A <b>demand</b> in ML/day can be any reasonable number, so a plain sum is fine.</li>
+  </ul>
+  <p>So the objective comes with a translator that turns the tree total into a legal answer. That translator is the <b>link function</b>. (Strictly, the link goes from answer to tree scale and its inverse goes back. In everyday use people say “link” for the pair.)</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>link</th><th>objectives</th><th>tree total m → answer</th><th>answer → tree total</th><th>what adding to m does</th></tr></thead>
+    <tbody>
+      <tr><td><b>identity</b></td><td><code>reg:squarederror</code>, <code>reg:pseudohubererror</code>, <code>reg:absoluteerror</code>, quantile</td><td>answer = m</td><td>m = answer</td><td>adds the same <b>amount</b> to everyone</td></tr>
+      <tr><td><b>log</b></td><td><code>count:poisson</code>, <code>reg:gamma</code>, <code>reg:tweedie</code></td><td>answer = e<sup>m</sup></td><td>m = log(answer)</td><td>multiplies everyone by the same <b>factor</b></td></tr>
+      <tr><td><b>logit</b></td><td><code>binary:logistic</code></td><td>p = 1 / (1 + e<sup>−m</sup>)</td><td>m = log(p / (1 − p))</td><td>big moves near 50/50, tiny moves near 0 or 1</td></tr>
+    </tbody></table></div>
+  <div class="callout tip"><span class="label">An analogy</span>
+  <p>Think of the trees as keeping score in a private currency. With an identity link the currency is dollars: +3 means +$3. With a log link the currency is “percent changes”: +0.1 means “about 10% more”, whatever the starting amount. The link is the exchange rate that turns the private score back into breaks, litres or probabilities at the end.</p></div>
+
+  <h2>2. The log link: adding on the inside means multiplying on the outside</h2>
+  <p>This is the single most useful fact about log links. Because e<sup>a + b</sup> = e<sup>a</sup> × e<sup>b</sup>, adding leaf values on the tree scale <b>multiplies</b> the prediction on the count scale.</p>
+  <p>Example: a Poisson model of monthly main breaks in a zone. Start from a base of 2 breaks a month (tree scale log 2 = 0.69).</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>step</th><th>leaf value added</th><th>tree total m</th><th>multiplier e<sup>leaf</sup></th><th>predicted breaks e<sup>m</sup></th></tr></thead>
+    <tbody>
+      <tr><td>base</td><td></td><td>0.69</td><td></td><td>2.0</td></tr>
+      <tr><td>tree 1: pipes over 60 years old</td><td>+0.40</td><td>1.09</td><td>× 1.49</td><td>3.0</td></tr>
+      <tr><td>tree 2: January</td><td>+0.70</td><td>1.79</td><td>× 2.01</td><td><b>6.0</b></td></tr>
+    </tbody></table></div>
+  <p>Old pipes add about 50%. January about doubles. Old pipes in January: 2 × 1.49 × 2.01 = 6. Neither tree had to know about the other. The model got an <b>interaction for free</b>: in breaks, the January effect is bigger for old pipes (+3) than it would be for new ones (+2), even though no tree split on both. That is why the Practice page says a product feature like age × length is less necessary under Poisson.</p>
+  <p>Leaf values to keep in your head:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>leaf value on the log scale</th><th>−0.69</th><th>−0.1</th><th>0</th><th>+0.1</th><th>+0.41</th><th>+0.69</th><th>+1.1</th><th>+2.3</th></tr></thead>
+    <tbody><tr><td>effect on the prediction</td><td>÷ 2</td><td>−10%</td><td>none</td><td>+10%</td><td>+50%</td><td>× 2</td><td>× 3</td><td>× 10</td></tr></tbody></table></div>
+  <p>Below, the same leaf value is added to three rows that start in different places. Switch the link and move the slider.</p>
+  <div data-sim="linkscale"></div>
+  <div class="callout key"><span class="label">The one idea to take away</span>
+  <p><b>Identity link: a leaf moves every row by the same amount. Log link: a leaf moves every row by the same percentage.</b> A leaf of +0.4 adds 0.5 breaks to a zone expecting 1, and 6 breaks to a zone expecting 12. Same leaf, same 49%.</p></div>
+  <div data-quiz="m0-q-link-double"></div>
+
+  <h2>3. What Poisson thinks “wrong” means</h2>
+  <p>The link decides how leaf values turn into answers. The objective's loss decides what counts as a big mistake. For Poisson the idea is simple: <b>with counts, the noise grows with the average.</b> A zone that averages 1 break a month might see 0 or 3. A zone that averages 100 might see 85 or 115. So missing by 3 is a huge miss for the quiet zone and a perfectly normal one for the busy zone.</p>
+  <p>Poisson's g and h (on the tree scale, with μ the current predicted count) are:</p>
+  <div class="formula">g = μ − y&nbsp;&nbsp;&nbsp;&nbsp;h = μ&nbsp;&nbsp;&nbsp;&nbsp;so each row's own step −g/h = (y − μ) / μ</div>
+  <p>That last fraction is just <b>the percentage miss</b>. Here are three zones that are each under-predicted by 30%:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>zone</th><th>predicted μ</th><th>actual y</th><th>miss in breaks</th><th>g = μ − y</th><th>h = μ</th><th>own step −g/h</th></tr></thead>
+    <tbody>
+      <tr><td>quiet</td><td>1</td><td>1.3</td><td>0.3</td><td>−0.3</td><td>1</td><td>+0.3</td></tr>
+      <tr><td>medium</td><td>10</td><td>13</td><td>3</td><td>−3</td><td>10</td><td>+0.3</td></tr>
+      <tr><td>busy</td><td>100</td><td>130</td><td>30</td><td>−30</td><td>100</td><td>+0.3</td></tr>
+    </tbody></table></div>
+  <p>The misses are 0.3, 3 and 30 breaks, but every zone asks for the same step: +0.3 on the log scale, about ×1.35. If all three land in one leaf, G = −33.3 and H = 111, so the leaf is also +0.3. All three zones get scaled up by about a third. That is the right answer, because all three were short by the same proportion.</p>
+  <p>Now the same three zones under <b>squared error</b>. There h = 1 for every row, so the leaf is the plain average residual: (0.3 + 3 + 30) ÷ 3 = <b>+11.1 breaks added to every zone</b>. The quiet zone jumps from 1 to 12.1. The busy zone's 30-break miss dominates everything, because squared error counts it as (30)² = 900 against the quiet zone's 0.09.</p>
+  <p>There is a tidy way to read a Poisson leaf. Summing over its rows:</p>
+  <div class="formula">leaf ≈ −G / H = (total actual − total expected) ÷ total expected</div>
+  <p>The leaf is the group's percentage miss. The exact best value is log(total actual ÷ total expected). The Newton step overshoots that a little (0.3 against log 1.3 = 0.26), and later trees correct it.</p>
+  <div class="callout warn"><span class="label">XGBoost's built-in Poisson is deliberately cautious</span>
+  <p><code>count:poisson</code> uses h = μ × e<sup>max_delta_step</sup>, with <code>max_delta_step</code> = 0.7 by default. e<sup>0.7</sup> ≈ 2, so each leaf takes roughly <b>half</b> the step worked out above. Small predicted counts give tiny h and wild steps (a zone predicted at 0.01 that had 1 break asks for +99), and this halving keeps them under control. It also means <code>min_child_weight</code> for Poisson is about “2 × the expected events in the leaf”, not a row count.</p></div>
+  <div data-quiz="m0-q-link-leaf"></div>
+
+  <h2>4. Gamma and Tweedie in one paragraph each</h2>
+  <p><b><code>reg:gamma</code></b> is for positive amounts where the spread grows <em>in proportion</em> to the size: daily volume per zone, repair cost, booking duration. It also uses a log link. Its g = 1 − y/μ and h = y/μ depend only on the <b>ratio</b> of actual to predicted, so a 10% miss on a 2 ML zone and a 10% miss on a 200 ML zone look identical to it. It cannot take y = 0.</p>
+  <p><b><code>reg:tweedie</code></b> sits between Poisson and gamma. Its power ρ (<code>tweedie_variance_power</code>, between 1 and 2) slides from Poisson-like (ρ near 1) to gamma-like (ρ near 2). It also uses a log link, and it allows exact zeros plus a long tail: desks with no bookings on most days and a burst on some, or hourly usage that is often zero.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>objective</th><th>link</th><th>how noise grows with the average</th><th>a miss is judged by…</th><th>allows y = 0?</th></tr></thead>
+    <tbody>
+      <tr><td><code>reg:squarederror</code></td><td>identity</td><td>not at all (same everywhere)</td><td>its size in target units</td><td>yes, and negatives</td></tr>
+      <tr><td><code>count:poisson</code></td><td>log</td><td>variance = μ</td><td>its size relative to √μ</td><td>yes</td></tr>
+      <tr><td><code>reg:tweedie</code></td><td>log</td><td>variance ∝ μ<sup>ρ</sup></td><td>somewhere between Poisson and gamma</td><td>yes</td></tr>
+      <tr><td><code>reg:gamma</code></td><td>log</td><td>standard deviation ∝ μ</td><td>its percentage</td><td>no</td></tr>
+      <tr><td><code>binary:logistic</code></td><td>logit</td><td>variance = p(1 − p)</td><td>how surprised the model is</td><td>labels are 0 or 1</td></tr>
+    </tbody></table></div>
+
+  <h2>5. Units: why “gains scale with the square of the target”</h2>
+  <p>This is the statement from the Practice page. Here it is one piece at a time, with a split you can check on a calculator.</p>
+  <p><b>The setup.</b> A squared-error model of daily zone demand. A node holds 200 days, all currently predicted at the average, 20,000 m³. The candidate split is hot days versus cool days, 100 each. Hot days really used 60 m³ more than predicted; cool days used 60 m³ less. Now run the same split with the target in ML/day (divide everything by 1,000). Use λ = 1.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>target in m³/day</th><th>target in ML/day</th><th>what changed</th></tr></thead>
+    <tbody>
+      <tr><td>each hot day's g = ŷ − y</td><td>−60</td><td>−0.06</td><td>÷ 1,000: g is a miss measured in the target's units</td></tr>
+      <tr><td>each hot day's h</td><td>1</td><td>1</td><td>nothing: for squared error h is always 1</td></tr>
+      <tr><td>G on the hot side (100 days)</td><td>−6,000</td><td>−6</td><td>÷ 1,000</td></tr>
+      <tr><td>H on the hot side</td><td>100</td><td>100</td><td>nothing: it is a row count</td></tr>
+      <tr><td>score G² / (H + λ), hot side</td><td>36,000,000 / 101 = 356,436</td><td>36 / 101 = 0.356</td><td>÷ 1,000,000, because G is squared</td></tr>
+      <tr><td>split gain (hot + cool − parent, parent G = 0)</td><td>712,871</td><td>0.713</td><td>÷ 1,000,000</td></tr>
+      <tr><td>kept with gamma = 5?</td><td>yes, easily</td><td><b>no</b></td><td>gamma stayed at 5</td></tr>
+    </tbody></table></div>
+  <p>Nothing about the data changed. The same days, the same pattern, the same 0.3% difference. Only the ruler changed, and gamma is a fixed number that is not measured with that ruler.</p>
+  <div class="callout tip"><span class="label">An analogy</span>
+  <p>A room 4 m by 5 m has an area of 20 m². Measure the same room in kilometres: 0.004 km by 0.005 km = 0.00002 km². Lengths shrank 1,000×, area shrank 1,000,000×, because area multiplies two lengths together. Split gain is like area: it squares a quantity measured in target units (G). gamma is like a rule that says “ignore rooms smaller than 5”. In m² that ignores cupboards. In km² it ignores every room on Earth.</p></div>
+  <p><b>Why λ is less fragile.</b> λ is added to H, and for squared error H is a row count in any units. So λ = 1 means “pretend every leaf has one extra row” whether you measure in m³ or ML. That is why the advice is to retune gamma and alpha (alpha shrinks G, so it scales with y) after rescaling, but λ can usually stay.</p>
+  <p><b>Different objectives scale differently.</b> Under a log link, h is not 1, so the story changes:</p>
+  <ul>
+    <li><b>Poisson:</b> g = μ − y and h = μ both shrink with the units. G² shrinks 10⁶×, H shrinks 10³×, so gain shrinks only 10³×. Gain ∝ y.</li>
+    <li><b>Tweedie (power ρ):</b> gain ∝ y<sup>2−ρ</sup>. At ρ = 1.5, dividing by 1,000 divides gains by about 32.</li>
+    <li><b>Gamma:</b> g = 1 − y/μ and h = y/μ are ratios, so units cancel completely. Gains do not change at all.</li>
+    <li><b>Logistic:</b> labels are 0 and 1, so there are no units to change.</li>
+  </ul>
+  <p>Under <b>every</b> objective, gain grows with the number of rows, because G and H are sums. Ten times more days in the node means roughly ten times the gain for the same pattern. A gamma tuned on one year of data is relatively weaker on five.</p>
+  <div data-sim="unitgain"></div>
+  <div data-quiz="m0-q-link-units"></div>
+  <p>The practical habit: look at the gains your model actually produces before you set gamma, and set it as a fraction of those.</p>
+  ${XFE.code({
+    polars: `
+import polars as pl
+import xgboost as xgb
+
+bst = xgb.train(params, dtrain, num_boost_round=300)
+
+# One row per node; leaves have no gain. trees_to_dataframe returns pandas.
+nodes = pl.from_pandas(bst.trees_to_dataframe())
+splits = nodes.filter(pl.col("Feature") != "Leaf")
+
+print(
+    splits.select(
+        pl.col("Gain").quantile(q).alias(f"p{int(q * 100)}")
+        for q in (0.10, 0.25, 0.50, 0.90)
+    )
+)
+# Try gamma somewhere around the 10th to 25th percentile of these gains,
+# then confirm with cross-validation. Redo this whenever the target's units,
+# the objective or the amount of data changes.
+`,
+  }, "Look at the real split gains before choosing gamma.")}
+
+  <h2>6. Exposure: predicting a rate instead of a count</h2>
+  <p>A zone with 200 km of main will have more breaks than a zone with 20 km, simply because it has more pipe. You usually want the model to learn <b>breaks per km</b> and then scale up. The log link makes this neat: “per km” is a multiplication, and multiplication is addition on the log scale.</p>
+  <div class="formula">log(expected breaks) = log(km of main) + Σ trees&nbsp;&nbsp;&nbsp;<span class="lbl">the log(km) part is fixed for each row, not learned</span></div>
+  <p>In XGBoost you pass log(exposure) as <code>base_margin</code>: each row's starting point on the tree scale. The trees then only learn how this zone's <b>rate</b> differs from normal. A leaf of +0.41 now means “50% more breaks per km than expected”. The same idea works for desk bookings per floor (exposure = desks on the floor) and service calls per zone (exposure = connections).</p>
+  ${XFE.code({
+    polars: `
+import numpy as np
+import polars as pl
+import xgboost as xgb
+
+# zone_month: one row per zone per month, with breaks, km_of_main and features
+X = zone_month.select(feature_cols).to_numpy()
+y = zone_month["breaks"].to_numpy()
+log_km = np.log(zone_month["km_of_main"].to_numpy())
+
+dtrain = xgb.DMatrix(X, label=y, base_margin=log_km, feature_names=feature_cols)
+bst = xgb.train({"objective": "count:poisson", "eta": 0.05, "max_depth": 4},
+                dtrain, num_boost_round=500)
+
+# Scoring must supply the same offset, or every prediction is off by a factor of km.
+dnew = xgb.DMatrix(X_new, base_margin=np.log(km_new), feature_names=feature_cols)
+expected_breaks = bst.predict(dnew)                   # count scale: e^(log_km + trees)
+log_rate = bst.predict(dnew, output_margin=True) - np.log(km_new)
+breaks_per_km = np.exp(log_rate)
+`,
+  }, "A Poisson rate model with exposure passed as base_margin.")}
+
+  <h2>7. Where the two scales show up in your code</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>thing</th><th>scale</th><th>how to read it</th></tr></thead>
+    <tbody>
+      <tr><td><code>predict()</code></td><td>answer (counts, probabilities)</td><td>Already translated through the link.</td></tr>
+      <tr><td><code>predict(output_margin=True)</code></td><td>tree scale</td><td>The raw sum: log counts or log-odds. Exponentiate (or apply the sigmoid) yourself.</td></tr>
+      <tr><td>leaf values in <code>trees_to_dataframe()</code></td><td>tree scale</td><td>Already multiplied by eta. Under a log link, e<sup>leaf</sup> is the multiplier.</td></tr>
+      <tr><td>SHAP values (<code>pred_contribs=True</code>)</td><td>tree scale</td><td>They add up to the margin, not the count. A SHAP value of +0.3 under Poisson means “this feature multiplies the prediction by about 1.35”, not “+0.3 breaks”.</td></tr>
+      <tr><td><code>base_score</code></td><td>answer scale in the parameters</td><td>You give it as a count or probability; XGBoost converts it to the tree scale internally.</td></tr>
+      <tr><td><code>base_margin</code></td><td>tree scale</td><td>Per-row starting point, e.g. log(exposure).</td></tr>
+      <tr><td><code>max_delta_step</code></td><td>tree scale</td><td>Two jobs. As a tree setting it caps each leaf value, and it is off (0) by default. Inside <code>count:poisson</code> it also inflates h by e<sup>max_delta_step</sup>, with 0.7 used when you do not set it, which roughly halves each step without capping anything. Set it yourself and it does both: 0.7 then also means no leaf can multiply a prediction by more than about 2.</td></tr>
+    </tbody></table></div>
+  <div class="callout warn"><span class="label">A common reporting mistake</span>
+  <p>Averaging SHAP values or margins and then exponentiating gives a typical multiplier, not the average change in breaks. If a manager asks “how many extra breaks does January cause?”, compute predictions with and without the January effect on the count scale and subtract, zone by zone, then add up.</p></div>
+
+  <div class="callout plain"><span class="label">Summary</span>
+  <p><b>Trees always add numbers.</b> The link turns that sum into a legal answer. Under an identity link a leaf adds an amount; under a log link it multiplies by e<sup>leaf</sup>, so effects stack as percentages and interactions come free. <b>Poisson</b> judges misses relative to the expected count, so each row asks for its percentage miss and each leaf moves its group by the group's percentage miss. <b>Gain</b> is built from G², so it inherits the target's units: squared error gains scale with y², Poisson with y, gamma not at all, and all of them grow with row count. Tune gamma against the gains you actually see.</p></div>
   `,
 });
 
@@ -519,12 +736,12 @@ XFE.quiz("m0-s-gamma-scale", {
   scenario: true,
   q: "A colleague tuned gamma = 5 on a model predicting daily zone demand in m³ (values around 20,000). They reuse the same parameters for a model predicting the same demand in ML/day (values around 20). The new model's trees are almost all single leaves. Why?",
   opts: [
-    { t: "Gains scale with the square of the target's units. Dividing y by 1,000 divides typical gains by about 10⁶, so gamma = 5 now blocks almost every split.", ok: true, why: "G scales with y and H stays the row count, so G²/H scales with y²." },
+    { t: "Gains scale with the square of the target's units. Dividing y by 1,000 divides typical gains by about 10⁶, so gamma = 5 now blocks almost every split.", ok: true, why: "Each day's g is a miss in target units, so it shrinks 1,000×. Each h is still 1, so H is still the row count. Gain is built from G², so it shrinks 1,000 × 1,000 = 10⁶×. The data did not change; the ruler did." },
     { t: "ML/day values are too small for the hist sketch to bin.", why: "Binning applies to features, not the target." },
     { t: "Squared error cannot fit targets below 100.", why: "The scale of y does not limit squared error." },
     { t: "eta must be rescaled, not gamma.", why: "eta is unitless. gamma is in the same units as gain." },
   ],
-  explain: "<p><code>gamma</code> is in loss units (it scales with y²), and <code>alpha</code> soft-thresholds G, which scales with y. Both must be retuned whenever the target is rescaled or transformed. <code>lambda</code> is compared with H, which for squared error is a row count, so it is less sensitive to target units.</p>",
+  explain: "<p><code>gamma</code> is in loss units (it scales with y²), and <code>alpha</code> soft-thresholds G, which scales with y. Both must be retuned whenever the target is rescaled or transformed. <code>lambda</code> is compared with H, which for squared error is a row count, so it is less sensitive to target units.</p><p>Worked through step by step, with a simulator, in <a href=\"#m0-links\">Links, Poisson and units</a>.</p>",
 });
 XFE.quiz("m0-s-poisson", {
   scenario: true,
