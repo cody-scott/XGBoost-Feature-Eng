@@ -45,6 +45,7 @@ To run the page check locally: `npm install --no-save playwright && npx playwrig
 
 - `src/page.html` is the page shell (sidebar, script list). Run `python3 build.py` after editing it to regenerate `index.html`.
 - `assets/js/core.js` is the engine: router, progress (saved in the browser), search, code tabs, quizzes and SVG helpers.
+- `assets/js/ask.js` adds the "Ask Claude about this page" panel. It only appears when the course runs inside claude.ai (the published artifact, which declares the `sample` capability); on GitHub Pages it stays hidden.
 - `assets/js/sims/*.js` hold the simulators. Each registers with `XFE.sim(name, fn)` and is placed in content with `<div data-sim="name"></div>`.
 - `assets/js/content/*.js` hold the modules. Each registers `XFE.module(...)`, `XFE.page(...)` and `XFE.quiz(...)`.
 - `assets/styles.css` holds every style, with light and dark themes defined as tokens.

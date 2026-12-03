@@ -379,3 +379,25 @@ code, pre { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt
 .callout.plain { border-left-color: var(--s3); background: var(--surface-2); }
 .callout.plain .label { color: var(--fg); }
 .callout.plain .label::before { content: "≈ "; color: var(--s3); }
+
+/* ---------------- Ask Claude panel ---------------- */
+.ask { margin-top: 48px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 16px 18px; min-width: 0; }
+.ask .ask-title { margin-top: 0; font-size: 1.15rem; }
+.ask-thread { display: grid; gap: 10px; margin: 12px 0; }
+.ask-thread:empty { display: none; }
+.ask-turn { border-radius: 8px; padding: 10px 12px; min-width: 0; }
+.ask-turn.you { background: var(--accent-soft); }
+.ask-turn.claude { background: var(--surface-2); }
+.ask-turn.pending .ask-text { color: var(--muted); font-style: italic; }
+.ask-turn .eyebrow { display: block; margin-bottom: 4px; }
+.ask-turn q, .ask-quote q { display: block; font-size: .84rem; color: var(--muted); border-left: 3px solid var(--line); padding-left: 8px; margin: 2px 0 6px; quotes: "“" "”"; overflow-wrap: anywhere; }
+.ask-text { white-space: pre-wrap; font-size: .92rem; overflow-wrap: anywhere; }
+.ask-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 12px; }
+.ask-chips[hidden] { display: none; }
+.ask-quote { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 2px 8px; background: var(--surface-2); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; }
+.ask-quote .eyebrow { grid-column: 1; }
+.ask-quote q { grid-column: 1; margin: 0; }
+.ask-quote .ask-unquote { grid-column: 2; grid-row: 1 / span 2; }
+.ask-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.ask-fab { position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 40; box-shadow: 0 4px 14px rgba(0, 0, 0, .18); border-radius: 99px; transition: opacity .2s, transform .2s; }
+.ask-fab.away { opacity: 0; transform: translateY(12px); pointer-events: none; }

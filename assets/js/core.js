@@ -362,6 +362,7 @@
       ${p.summary && !p.hideTitle ? `<p class="lede">${p.summary}</p>` : ""}
       <div class="toc-mini" id="toc-mini"></div>
       ${html}
+      <section class="ask" id="ask-claude" hidden aria-label="Ask Claude about this page"></section>
       <footer class="page-foot">
         ${tracked ? `<div class="complete-row"><button class="btn${state.done[id] ? " ghost" : ""}" id="mark-done" type="button">${state.done[id] ? "✓ Marked complete. Undo" : "Mark this page complete"}</button><span class="sim-note" id="page-quiz-score"></span></div>` : ""}
         <nav class="pager" aria-label="Pages">
@@ -399,6 +400,7 @@
       md.textContent = state.done[id] ? "✓ Marked complete. Undo" : "Mark this page complete";
     });
     if (p.mount) { try { p.mount(main); } catch (err) { console.error(err); } }
+    if (XFE.mountAsk) XFE.mountAsk(main, p).catch((err) => console.error(err));
     markCurrent();
     closeSide();
     window.scrollTo(0, 0);
